@@ -1339,7 +1339,7 @@ export async function handleSessions(
       getTaskCitationsForTasks(tasks.map((task) => task.id)),
       getTaskUiSpecsForTasks(tasks.map((task) => task.id)),
       getPendingApprovalsForTasks(tasks.map((task) => task.id)),
-      // The viewer's read state, so a client marks a session read on open
+      // The viewer's read state, so a client marks a session read when it leaves it
       // without the list row (the same rule as `GET /api/sessions`).
       actor.kind === "user" && actor.userId
         ? getSessionReadState(sessionRoot.id, actor.userId, undefined, actor.readAll)

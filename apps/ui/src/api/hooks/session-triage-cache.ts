@@ -340,11 +340,11 @@ const pendingRefresh = new WeakMap<QueryClient, PendingRefresh>();
  * back rows that a later write already changed, so the writes in between
  * only add to what the last one refetches.
  *
- * Opening an unread session marks it read, so "read" is the common write.
+ * Leaving an unread session marks it read, so "read" is the common write.
  * It changes no list's membership except lists that held the row (an
  * Unread list drops it), and the rows already show it. So it refetches
  * the tree (its counts), those lists, and the list fetches it cancelled
- * (opening a session from a link cancels the Inbox's first load). A read
+ * (a write that lands during the Inbox's first load cancels it). A read
  * that takes a row out of Later or Done, and every other write, refetches
  * every list: a row can arrive in a list that never held it.
  */

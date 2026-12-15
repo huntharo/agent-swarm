@@ -4,7 +4,7 @@ import { SessionConversation } from "@/components/sessions/session-conversation"
 import { SessionPresenceProvider } from "@/components/sessions/session-presence";
 import { useLocalToggle } from "@/hooks/use-local-toggle";
 import { SessionHeader, SessionHeaderSkeleton } from "./session-header";
-import { useMarkReadOnOpen } from "./use-mark-read-on-open";
+import { useMarkReadOnLeave } from "./use-mark-read-on-leave";
 
 /**
  * The focused session in the v2 pane: the two-row header, then the
@@ -33,7 +33,7 @@ export function SessionPane({
 }) {
   // The conversation below polls this session: the header reads the same cache with no timer.
   const { data: detail, isLoading, error } = useSession(rootTaskId, { poll: "off" });
-  useMarkReadOnOpen(detail);
+  useMarkReadOnLeave(detail);
   // The legacy header's toggle too, so both views show the same timeline.
   const [showInternalHandoffs, setShowInternalHandoffs] = useLocalToggle(
     "sessions:show-internal-handoffs",
