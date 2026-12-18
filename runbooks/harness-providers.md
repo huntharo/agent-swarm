@@ -59,6 +59,22 @@ directory for the profile mirrors, pre-boot backups, `identity-baselines.json`
 and its lock. With the variable unset, workers use the container's `/workspace`
 and keep the baseline file in `/tmp`.
 
+New and resumed local OpenCode tasks build the prompt and private `CLAUDE.md`
+and `TOOLS.md` copies from one `/me` snapshot. The worker keeps the last valid
+snapshot if refresh fails and preserves explicit empty fields. OpenCode reads
+the copies from the paths in the prompt while keeping the task's working
+directory and repository instructions. Native OpenCode child sessions receive
+the same private read paths, including during compaction, rather than losing
+profile instructions when the shared mirrors are filtered. Changes to the copies
+are not synced; use `update-profile` for persistent edits. The worker removes the
+copies when the session ends or fails to start.
+At boot, explicitly empty instructions also clear and baseline the shared
+mirrors, archiving old content first. A later switch to a mirror-based harness
+therefore cannot sync stale boot instructions over a newer server edit.
+If no profile revision has loaded yet, OpenCode snapshots the persisted mirrors
+instead of treating unknown fields as cleared. Missing fallback files fail
+preparation without launching a session.
+
 ## Worker MCP config
 
 Boot writes `/workspace/.mcp.json` with only the swarm HTTP server (plus the
@@ -394,7 +410,7 @@ this retains the native `llm-deepseek` route. The native Flash ID is
 `deepseek-flash` (V4.1 Flash); OpenRouter uses `deepseek/deepseek-v4.1-flash`.
 There is no fallback across providers when the selected route's key is missing.
 
-The full worker image installs `@deepseek-ai/dsh@0.3.0-rc.1` at build time
+The full worker image installs `@deepseek-ai/dsh@0.3.0-rc.4` at build time
 in `worker-full-base`, alongside the optional tools in `/opt/global-deps-full`.
 The slim image does not include dsh: use `worker-full` or provision the pinned
 package in your custom image before starting a dsh worker. Both the entrypoint
@@ -459,7 +475,7 @@ and the installed CLI's top-level and headless help.
 
 Set `HARNESS_PROVIDER=cursor` and `CURSOR_API_KEY` (a Cursor user or
 service-account key; Team Admin keys do not work). The adapter runs
-`@cursor/sdk` (pinned `1.6.0`) in-process: `Agent.create` with the local
+`@cursor/sdk` (pinned `1.6.1`) in-process: `Agent.create` with the local
 runtime on the task's cwd, then one `agent.send` per run. The agent loop and
 its file and shell tools run in the worker; inference always runs on Cursor's
 hosted models and bills the key's Cursor plan.
@@ -587,7 +603,7 @@ Every built-in ACP target forwards `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` w
 
 OpenCode runs `opencode acp`. Before the first prompt, the adapter applies `MODEL_OVERRIDE` through ACP's advertised `model` config option. It also injects the model into `OPENCODE_CONFIG_CONTENT` before spawn, because the process environment cannot be changed after `session/new`; that startup value is the fallback when the target omits or rejects the protocol option. Missing or rejected options are logged and do not fail the session.
 
-Gemini runs `gemini --acp`. Gemini CLI 0.73.0 advertises no ACP `model` config option (its `session/new` returns `models` and `modes` only), so `MODEL_OVERRIDE` reaches it as `GEMINI_MODEL` at spawn. Before spawn, the adapter writes the system prompt to a fresh `mkdtemp` directory outside the task `cwd` and sets `GEMINI_SYSTEM_MD` to that file; an empty prompt keeps Gemini's built-in one. The preset sets `GEMINI_CLI_TRUST_WORKSPACE=true` and uses the environment allowlist in `src/providers/acp-target-catalog.ts`. The full worker image pins the CLI with `GEMINI_CLI_VERSION` in `Dockerfile.worker`.
+Gemini runs `gemini --acp`. Gemini CLI 0.74.1 advertises no ACP `model` config option (its `session/new` returns `models` and `modes` only), so `MODEL_OVERRIDE` reaches it as `GEMINI_MODEL` at spawn. Before spawn, the adapter writes the system prompt to a fresh `mkdtemp` directory outside the task `cwd` and sets `GEMINI_SYSTEM_MD` to that file; an empty prompt keeps Gemini's built-in one. The preset sets `GEMINI_CLI_TRUST_WORKSPACE=true` and uses the environment allowlist in `src/providers/acp-target-catalog.ts`. The full worker image pins the CLI with `GEMINI_CLI_VERSION` in `Dockerfile.worker`.
 
 Copilot runs `copilot --acp` (GitHub Copilot CLI, baked pinned into `worker-full-base` via `COPILOT_CLI_VERSION`; the runner fails an affected task with an install hint when the binary is missing). Copilot's `session/new` advertises `mode`, `model` and `allow_all` config options (1.0.122 and 1.0.123), so the adapter applies `MODEL_OVERRIDE` through the ACP `model` option before the first prompt; it also sets `COPILOT_MODEL` before spawn as the fallback when the option is missing or rejects the id. The env allowlist is `COPILOT_GITHUB_TOKEN`, the `COPILOT_PROVIDER_*` BYOK keys, `COPILOT_HOME`, `COPILOT_MODEL`, `GH_HOST`, and proxy vars; `GITHUB_TOKEN`/`GH_TOKEN` are deliberately not forwarded. `COPILOT_AUTO_UPDATE=false` is forced. BYOK with a model Copilot does not know needs `COPILOT_PROVIDER_MAX_PROMPT_TOKENS` set to the real window: the first turn is about 150k tokens of tool definitions, and the default budget rejects it. The CLI has no system-prompt flag: the adapter writes the prompt to `.github/instructions/agent-swarm.instructions.md` under a per-task tmp dir and prepends that dir to `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` (verified on 1.0.124: extra dirs load `.github/instructions/*.instructions.md`, not `AGENTS.md`). No file in the task cwd is touched; `cleanupSystemPromptArtifact` removes the dir when the session ends or fails to start.
 

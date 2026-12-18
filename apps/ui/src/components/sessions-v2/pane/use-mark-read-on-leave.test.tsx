@@ -71,7 +71,7 @@ Object.defineProperty(document, "visibilityState", {
 document.hasFocus = () => focused;
 
 /** The pane, as `SessionPane` reads it: the cached detail, patched by triage writes. */
-function Pane({ rootId }: { rootId: string }) {
+function Pane({ rootId, active }: { rootId: string; active: boolean }) {
   const { data } = useQuery({
     queryKey: sessionDetailKey(rootId, userId),
     queryFn: async () => {
@@ -83,7 +83,7 @@ function Pane({ rootId }: { rootId: string }) {
       } as unknown as SessionDetailResponse;
     },
   });
-  useMarkReadOnLeave(data);
+  useMarkReadOnLeave(data, active);
   return null;
 }
 
@@ -113,6 +113,7 @@ function app() {
   });
   const root = createRoot(document.createElement("div"));
   let open: string | null = null;
+  let active = true;
   const render = async () => {
     await act(async () =>
       root.render(
@@ -120,7 +121,7 @@ function app() {
         <StrictMode>
           <QueryClientProvider client={client}>
             <Triage />
-            {open ? <Pane key={open} rootId={open} /> : null}
+            {open ? <Pane key={open} rootId={open} active={active} /> : null}
           </QueryClientProvider>
         </StrictMode>,
       ),
@@ -135,6 +136,11 @@ function app() {
     /** Select a session (null: leave the pane). */
     async open(rootId: string | null) {
       open = rootId;
+      await render();
+    },
+    /** Keep the pane mounted but move it to the background tab pool, or back. */
+    async setActive(next: boolean) {
+      active = next;
       await render();
     },
     /** New activity on a session; the poll brings it in. */
@@ -268,6 +274,38 @@ describe("useMarkReadOnLeave", () => {
     expect(readStateOf("a")).toBe("unread");
     await ui.open("a");
     await ui.open(null);
+    expect(reads()).toEqual([{ userId: "u1", itemId: "a", lastReadAt: ts(1) }]);
+    await ui.unmount();
+  });
+
+  test("a pane kept mounted in the background counts as left", async () => {
+    seed("a", "unread");
+    const ui = app();
+    await ui.open("a");
+    await ui.setActive(false);
+    expect(reads()).toEqual([{ userId: "u1", itemId: "a", lastReadAt: ts(1) }]);
+
+    // Activity while in the pool stays unread; back in front it is seen, and leaving reads it.
+    await ui.activity("a");
+    await ui.setActive(true);
+    expect(reads()).toHaveLength(1);
+    await ui.setActive(false);
+    expect(reads()).toEqual([
+      { userId: "u1", itemId: "a", lastReadAt: ts(1) },
+      { userId: "u1", itemId: "a", lastReadAt: ts(2) },
+    ]);
+    await ui.unmount();
+  });
+
+  test("Mark unread holds until the kept pane is left and visited again", async () => {
+    seed("a", "read");
+    const ui = app();
+    await ui.open("a");
+    await ui.markUnread("a");
+    await ui.setActive(false);
+    expect(reads()).toEqual([]);
+    await ui.setActive(true);
+    await ui.setActive(false);
     expect(reads()).toEqual([{ userId: "u1", itemId: "a", lastReadAt: ts(1) }]);
     await ui.unmount();
   });

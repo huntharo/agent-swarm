@@ -39,7 +39,7 @@ for arg in "$@"; do
 done
 
 # Directories CI runs Biome on: root `bun run lint` plus apps/ui's own lint.
-BIOME_SCOPE='^(src/|apps/evals/|apps/ui/|packages/ui-e2e/|packages/model-routing/|packages/agent-swarm-sdk/)'
+BIOME_SCOPE='^(src/|apps/evals/|apps/ui/|packages/ui-e2e/|packages/extensions/|packages/model-routing/|packages/agent-swarm-sdk/)'
 
 # Wall time per step: each step() closes the one before it; the EXIT trap closes
 # the last one (also on failure) and prints the table.
@@ -139,6 +139,11 @@ bun run lint:slop
 step "bun check (root)"
 bun run tsc:check
 
+if grep -q '^packages/extensions/' <<<"$touched"; then
+  step "tsc (packages/extensions)"
+  bun run --cwd packages/extensions tsc
+fi
+
 if grep -q '^apps/ui/' <<<"$changed"; then
   step "bun check -b (apps/ui)"
   (cd apps/ui && bun check -b)
@@ -152,7 +157,7 @@ drift "script SDK types" \
   "src/scripts-runtime/types/ src/extensions/contract-types.generated.ts" \
   bash -c 'bun run build:script-types && bun run build:extension-types'
 drift "openapi" \
-  '^(src/http/|src/types\.ts$|scripts/generate-openapi\.ts$|openapi\.json$|docs-site/content/docs/api-reference/|package\.json$)' \
+  '^(src/http/|src/types\.ts$|packages/extensions/src/|scripts/generate-openapi\.ts$|openapi\.json$|docs-site/content/docs/api-reference/|package\.json$)' \
   "openapi.json docs-site/content/docs/api-reference/ docs-site/public/openapi.d.ts" \
   bun run docs:openapi
 drift "pi-skills" \
@@ -164,7 +169,7 @@ drift "seeded skill files and SKILL.md" \
   "templates/skills/ src/be/seed-skills/bundled-files.generated.json" \
   bash -c 'bun run build:skill-md && bun run build:seed-skill-files'
 drift "extension catalog and manifest schema" \
-  '^(templates/extensions/|src/types\.ts$|src/extensions/|scripts/build-extension-(catalog|manifest-schema)\.ts$)' \
+  '^(templates/extensions/|src/types\.ts$|src/extensions/|packages/extensions/src/|scripts/build-extension-(catalog|manifest-schema)\.ts$)' \
   "src/extensions/catalog.generated.json templates/extensions/manifest.schema.json" \
   bash -c 'bun run build:extension-catalog && bun run build:extension-schema'
 

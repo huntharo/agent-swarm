@@ -382,6 +382,10 @@
     "outputSchema": {
       "pending": "unassigned: no batch yet scrubs this writer"
     },
+    "metadata": "scrubbed",
+    "originChain": {
+      "exempt": "identifier"
+    },
     "credentialKeySuffix": {
       "pending": "unassigned: no batch yet scrubs this writer"
     },
@@ -1214,6 +1218,26 @@
     },
     "updated_by": {
       "exempt": "identifier"
+    }
+  },
+  "extension_permissions": {
+    "extensionId": {
+      "exempt": "identifier"
+    },
+    "operation": {
+      "exempt": "enum or fixed-format value"
+    },
+    "contentHash": {
+      "exempt": "hash or digest"
+    },
+    "created_by": {
+      "exempt": "identifier"
+    },
+    "updated_by": {
+      "exempt": "identifier"
+    },
+    "createdAt": {
+      "exempt": "timestamp"
     }
   },
   "extension_runs": {
@@ -3980,6 +4004,9 @@
     "workflowId": {
       "exempt": "identifier"
     },
+    "originChain": {
+      "exempt": "identifier"
+    },
     "status": {
       "exempt": "enum or fixed-format value"
     },
@@ -4202,6 +4229,9 @@
     },
     "workspace": {
       "exempt": "JSON workspace mount path, slot count and size"
+    },
+    "identity": {
+      "exempt": "workload identity name, a provider account reference"
     },
     "resolved_image": {
       "exempt": "provider artifact reference"

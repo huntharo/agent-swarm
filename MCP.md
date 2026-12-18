@@ -35,6 +35,7 @@ SDK allowlist instead), and HTTP REST routes are generally not gated.
   - [store-progress](#store-progress)
   - [my-agent-info](#my-agent-info)
   - [cancel-task](#cancel-task)
+  - [task-action-run](#task-action-run)
   - [submit-improvement](#submit-improvement)
   - [resolve-user](#resolve-user)
   - [manage-user](#manage-user)
@@ -98,6 +99,7 @@ SDK allowlist instead), and HTTP REST routes are generally not gated.
   - [list-schedules](#list-schedules)
   - [create-schedule](#create-schedule)
   - [defer-task](#defer-task)
+  - [await-tasks](#await-tasks)
   - [update-schedule](#update-schedule)
   - [patch-schedule](#patch-schedule)
   - [delete-schedule](#delete-schedule)
@@ -361,6 +363,7 @@ Sends a task to a specific agent, creates an unassigned task for the pool, or of
 | `requestedByUserId` | `string` | No | - | Registered requester ID (32 lowercase hexadecimal characters). When omitted, inherited from the caller's current task so the attribution flows through multi-hop delegation automatically. Only lead agents can name a user other than the requester of their current task. |
 | `followUpConfig` | `unknown` | No | - | Control the lead follow-up created when this task finishes. A failure creates one unless `disabled: true` is set. A clean completion creates one only when a person waits in a conversation (Slack, email, chat, dashboard session), the task is scheduled, or `onCompleted` is set. Set `onCompleted` whenever a next step depends on the result, for example routing a reviewer after a coder's PR; without it, a clean completion outside a conversation or schedule wakes nobody. `onFailed` adds failure-specific instructions. `disabled: true` suppresses every follow-up, failures included: use it only when you wait for the task inline. |
 | `outputSchema` | `object` | No | - | Optional JSON Schema the assignee's final output must satisfy. store-progress rejects a completion that does not match. Supported keywords: type, required, properties, enum, const, items. When omitted, the child inherits the schema of its parent task (your current task by default). An empty object {} means no schema: the child stores none and inherits none. |
+| `metadata` | `unknown` | No | - | Optional caller-supplied JSON object for harness-agnostic task metadata (for example `{ nativeAgent: 'reviewer' }` to run a prepared native agent on supporting harnesses). |
 
 ### create-task-plan
 
@@ -442,6 +445,17 @@ Cancel a task that is pending or in progress. Only the lead or task creator can 
 |-----------|------|----------|---------|-------------|
 | `taskId` | `uuid` | Yes | - | The ID of the task to cancel. |
 | `reason` | `string` | No | - | Reason for cancellation. |
+
+### task-action-run
+
+**Run a built-in task action**
+
+Run a built-in action on a swarm task. `swarm:task.cancel` (input `{task, reason?}`) cancels a pending or running task; `swarm:task.reopen` (input `{task, agentId?, unassign?}`) returns a failed task to the queue and records the caller's origin chain on it, so a workflow that reopens a task does not start again when that task fails again. Input keys the action does not declare are refused. Authorized by the task verbs (lead or task creator), not app permissions. Scripts call it as `ctx.swarm.task_actionRun`; extensions cannot.
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `action` | `unknown` | Yes | - | - |
+| `input` | `object` | Yes | - | - |
 
 ### submit-improvement
 
@@ -1248,11 +1262,26 @@ Completes this task now with status `completed` and books a wake-up for you. Use
 | `taskId` | `string` | Yes | - | The ID of the task you are working on. |
 | `delayMs` | `number` | No | - | Wake up after this many milliseconds (e.g. 1800000 for 30 min). |
 | `runAt` | `string` | No | - | Wake up at this ISO datetime (e.g. '2026-03-06T15:00:00Z'). Must be future. |
-| `wakeOn` | `object` | No | - | Wake early on a task event. Provide taskId or nonempty, unique taskIds. mode defaults to all (every member must match); any wakes on the first match. settled covers completed, failed, cancelled, or skipped. Deferred and superseded members follow their continuations; a superseded member without a resume child holds to the ceiling, except a workflow step superseded by its queued retry, which counts as failed. Any already-terminal member rejects the request; one delayMs/runAt ceiling is still required for the whole set. External events: vcs.pr.merged or vcs.pr.checks_done (every required check of the base branch ruleset finished on the PR head, any conclusion) with source "github" and match {repo (owner/name), number}. They are rejected when the event already happened, the provider cannot be read, or its integration is off; an agent holds at most 20 pending external waits. The member whose settlement wakes you creates no separate lead follow-up for your agent unless its followUpConfig sets onCompleted/onFailed; an all-mode member that settles while others are pending still does. |
+| `wakeOn` | `object` | No | - | Wake early on a task event. Provide taskId or nonempty, unique taskIds. mode defaults to all (every member must match); any wakes on the first match. settled covers completed, failed, cancelled, or skipped. Deferred and superseded members follow their continuations; a superseded member without a resume child holds to the ceiling, except a workflow step superseded by its queued retry, which counts as failed. A member that already settled rejects the request (a superseded member awaiting its resume, or one whose own deferral has not fired, has not settled); one delayMs/runAt ceiling is still required for the whole set. External events: vcs.pr.merged or vcs.pr.checks_done (every required check of the base branch ruleset finished on the PR head, any conclusion) with source "github" and match {repo (owner/name), number}. They are rejected when the event already happened, the provider cannot be read, or its integration is off; an agent holds at most 20 pending external waits. The member whose settlement wakes you creates no separate lead follow-up for your agent unless its followUpConfig sets onCompleted/onFailed; an all-mode member that settles while others are pending still does. |
 | `summary` | `string` | Yes | - | What you did so far and where things stand. Stored in the task log for tasks with an outputSchema; otherwise becomes the task's output. |
 | `output` | `string` | No | - | Required when the task has an outputSchema: a JSON string matching that schema, stored verbatim as terminal output. Ignored for tasks without an outputSchema. |
 | `note` | `string` | Yes | - | What is pending, and what to check on wake-up. |
 | `checks` | `array` | No | - | Concrete things to verify on wake-up, one per entry. |
+
+### await-tasks
+
+**Await tasks**
+
+Wait for tasks whose results you need, usually children you delegated. Use it instead of polling get-task-details. Holds up to 25 s and returns the results when they settle (all by default, or any). If they are still running then, it defers your task with a wake-up on their settlement: your task completes and one wake-up task continues it, so stop working when it says deferred. Deferred and superseded tasks are followed to the task that continues them. Each task's own Lead follow-up still fires, so a result you read here can reach you again that way.
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `taskIds` | `array` | Yes | - | The tasks whose results you need, usually the children you delegated. |
+| `mode` | `all \| any` | No | - | all (default): return when every task settled. any: return on the first. |
+| `waitSeconds` | `number` | No | - | Hold the call up to this many seconds (default and max 25). |
+| `note` | `string` | No | - | What you will do with the results. On timeout it becomes the brief of your wake-up task. |
+| `ceilingMs` | `number` | No | - | On timeout, wake up after this long even if the tasks are still running (default 2 h). |
+| `output` | `string` | No | - | Only when your task has an outputSchema: the JSON its deferral stores as terminal output. |
 
 ### update-schedule
 
@@ -1882,7 +1911,7 @@ Get an app by ID, including its models, named queries, actions, and json-render 
 
 **App Rows List**
 
-List app rows with equality filters, sorting, and a limit.
+List app rows with equality filters, sorting, and a limit. `expand` attaches the rows that ref columns point at (`$expand.<column>`); `backlinks` attaches the rows of another model whose ref column `via` points at each row (`$backlinks["<model>.<via>"]` as `{rows, hasMore}`, default 20, max 100 per row).
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -1970,7 +1999,7 @@ Delete matching app rows. Supply at least one equality filter.
 
 **Run an app action**
 
-Run a declared app action as an agent. A script or task action returns `run` with `settled`; pass `waitSeconds` (up to 25) to wait for every run the action's script launched or called, then `app-action-status` while `run.settled` is false. Scripts and extensions cannot invoke this tool.
+Run a declared app action as an agent. A script or task action returns `run` with `settled`; pass `waitSeconds` (up to 25) to wait for every run the action's script launched or called, then `app-action-status` while `run.settled` is false. Input is checked against the action's `params` and `validate` first (refused with `issues`). Scripts call it as `ctx.swarm.app_actionRun` and run as their owning agent; a call that would repeat an action already in its origin chain is refused. Extensions cannot invoke this tool.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -2069,7 +2098,7 @@ What an app page may contain, from the catalog the server validates against. No 
 
 **Run an app query**
 
-Run one declared named app query with optional $param values and return its rows.
+Run one declared named app query with optional $param values and return its rows. `expand` and `backlinks` replace the query's own (see app-rows-list).
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -2194,7 +2223,7 @@ Capability: `kv` (enabled by default)
 
 **KV Get**
 
-Read a key from the swarm KV store. Returns the entry or null if missing/expired. Namespace defaults to your current context (Slack thread / PR / Linear issue when invoked from a task; otherwise your agent scratchpad). Without path/offset/limit the whole value comes back unbounded. With any of them you get a bounded view (≤10KB per channel): `path` is a dot path into a JSON value (string entries holding JSON, such as spilled tool results, count as JSON; numeric segments index arrays, e.g. `outcome.data.rows` or `rows.3`; escape a dot inside a key as `\.`), and `offset`/`limit` page the array items, object keys, or string characters found there. The result's `view.nextOffset` says where the next page starts.
+Read a key from the swarm KV store. Returns the entry or null if missing/expired. Namespace defaults to your current context (Slack thread / PR / Linear issue when invoked from a task; otherwise your agent scratchpad). Without path/offset/limit the whole value comes back unbounded. With any of them you get a bounded view (≤10KB per channel): `path` is a dot path into a JSON value (string entries holding JSON, such as spilled tool results, count as JSON; numeric segments index arrays, e.g. `outcome.data.rows` or `rows.3`; escape a dot inside a key as `\.`), and `offset`/`limit` page the array items, object keys, or string characters found there. The result's `view.nextOffset` says where the next page starts, or `null` at the end or when one entry alone exceeds the cap (in that case `view.oversized` gives `narrowPath` and `resumeOffset`).
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|

@@ -236,6 +236,10 @@
         "class": "jsonb",
         "evidence": "db.ts:3003 INSERT options.outputSchema ? JSON.stringify(...) : null; no other writer"
       },
+      "metadata": {
+        "class": "jsonb",
+        "evidence": "src/be/db.ts INSERT options.metadata ? scrubJsonValue(jsonbStorable(options.metadata)) : null; only writer"
+      },
       "peakContextTokens": {
         "class": "bigint",
         "evidence": "src/be/db.ts:11007 SET peakContextTokens = MAX(COALESCE(peakContextTokens,0), ?) token count (scalar MAX -> GREATEST on PG)"
@@ -877,6 +881,17 @@
         "class": "timestamptz",
         "format": "iso-ms-z",
         "evidence": "src/be/extensions/assets.ts:731/740 toISOString -> extensions.ts:412-422 upsert and :432 UPDATE; DEFAULT datetime('now') never used"
+      }
+    },
+    "extension_permissions": {
+      "createdAt": {
+        "class": "timestamptz",
+        "format": "iso-ms-z",
+        "evidence": "packages/storage/src/repositories/extensions.ts replacePermissions binds now from src/extensions/runtime-grants.ts new Date().toISOString(); no DEFAULT"
+      },
+      "version": {
+        "class": "bigint",
+        "evidence": "packages/storage/src/repositories/extensions.ts replacePermissions binds the active extension version number (src/extensions/runtime-grants.ts)"
       }
     },
     "extension_runs": {

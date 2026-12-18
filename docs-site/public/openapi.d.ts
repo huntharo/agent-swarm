@@ -3766,6 +3766,10 @@ export interface paths {
                 query?: {
                     sort?: string;
                     limit?: number;
+                    /** @description Comma-separated ref columns; each row gets `$expand.<column>`. */
+                    expand?: string;
+                    /** @description Comma-separated `<model>.<via>[:<limit>]`; each row gets `$backlinks["<model>.<via>"]` as `{rows, hasMore}`. */
+                    backlinks?: string;
                 };
                 header?: never;
                 path: {
@@ -4075,6 +4079,15 @@ export interface paths {
                         };
                     };
                 };
+                /** @description A ref with onDelete restrict still points at the row */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
                 /** @description Permission denied */
                 403: {
                     headers: {
@@ -4376,7 +4389,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description App definition needs repair */
+                /** @description App definition needs repair, or the origin guard refused the call (the action is already in the caller's origin chain, or the chain is at its hop limit) */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -5114,6 +5127,61 @@ export interface paths {
                         "application/json": {
                             setupScript: string | null;
                             globalSetupScript: string | null;
+                        };
+                    };
+                };
+                /** @description Agent not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/prompt-cache-ttl": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Prompt cache TTL for a Claude session of this agent that starts now */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Task of the starting session; its own row is ignored */
+                    taskId?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description ttl is null when CLAUDE_PROMPT_CACHE_TTL_DYNAMIC is off for the agent or an explicit TTL row exists */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {string|null} */
+                            ttl: "5m" | "1h" | null;
+                            /** @enum {string} */
+                            reason: "disabled" | "explicit" | "recent-activity" | "live-session" | "cold";
                         };
                     };
                 };
@@ -9752,6 +9820,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/extensions/{id}/runtime-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the runtime grants of an extension
+         * @description Returns the operations granted to the active version and its content hash. Readable like the other extension routes. Supported operations: `db-query`, `get-config`, `get-tasks`, `slack-post`, `system-one-decide`, and `kv-namespace:ext:<namespace>` for one exact shared KV namespace. Grants are not enforced yet: an extension still acts through its `ext:` agent.
+         */
+        get: operations["extensions_runtime_grants_get"];
+        /**
+         * Replace the runtime grants of an extension
+         * @description Replaces every grant of the installation with `operations` (at most 64). An empty list revokes every grant. Send `version` and `contentHash` from `activeVersion` and `activeContentHash` of `GET /api/extensions/{id}/runtime-grants`: the grants bind to that version and content. When another version becomes active (an upgrade or a rollback), every grant is deleted. An old version never gets its old grants back. With RBAC on, only a user with the admin role may call it: the operator key gets 403 (`requires an admin user`), so each change names a person. With RBAC off, the operator key and dashboard users may call it. Agents, Leads included, always get 403. Supported operations: `db-query`, `get-config`, `get-tasks`, `slack-post`, `system-one-decide`, and `kv-namespace:ext:<namespace>` for one exact shared KV namespace. Grants are not enforced yet: an extension still acts through its `ext:` agent.
+         */
+        put: operations["extensions_runtime_grants_replace"];
+        post?: never;
+        /**
+         * Revoke the runtime grants of an extension
+         * @description Deletes every grant of the installation, for all versions. With RBAC on, only a user with the admin role may call it: the operator key gets 403 (`requires an admin user`), so each change names a person. With RBAC off, the operator key and dashboard users may call it. Agents, Leads included, always get 403.
+         */
+        delete: operations["extensions_runtime_grants_revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/favorites": {
         parameters: {
             query?: never;
@@ -13184,6 +13280,21 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description A `pre.memory.write` extension handler blocked the delete (`blockedBy` names it), or the memory changed while the handler ran */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error: string;
+                            blockedBy?: {
+                                id: string;
+                                name: string;
+                            };
+                        };
                     };
                 };
             };
@@ -17719,6 +17830,10 @@ export interface paths {
                         outputSchema?: {
                             [key: string]: unknown;
                         };
+                        /** @description Optional caller-supplied JSON object for harness-agnostic task metadata (for example `{ nativeAgent: 'reviewer' }`). */
+                        metadata?: {
+                            [key: string]: unknown;
+                        };
                         contextKey?: string;
                         requestedByUserId?: string;
                         /** @description Concrete model override for this task, interpreted by the assignee's harness/provider. The model must run on the assignee's harness (an Anthropic model on a Claude agent, an OpenAI model on a Codex agent); a mismatch is rejected. */
@@ -17733,6 +17848,11 @@ export interface paths {
                         /** @description Retry a terminal parent's current profile on the same agent, preserving its model group and fallback history. Requires parentTaskId, profile and agentId matching that parent; exclusive with model, modelTier, modelGroup and offeredTo. Continuation state is read from the authorized parent, never supplied by the caller. */
                         continueModelGroup?: boolean;
                         draft?: boolean;
+                        /**
+                         * @description Initial status. `backlog` parks the task with no owner (no Lead default): no agent can claim it from the pool until it is moved out of the backlog. Exclusive with agentId, offeredTo, draft and continueModelGroup.
+                         * @enum {string}
+                         */
+                        status?: "backlog";
                         /** @description Slack channel the task's progress and outcome post to. Set together with `slackThreadTs`. Needs `task.slack.thread.bind`. */
                         slackChannelId?: string;
                         /** @description Slack thread ts in `slackChannelId` the task posts into. */
@@ -17912,6 +18032,10 @@ export interface paths {
                             followUpConfig?: components["schemas"]["FollowUpConfig"] & unknown;
                             /** @description Optional JSON Schema the assignee's final output must satisfy. */
                             outputSchema?: {
+                                [key: string]: unknown;
+                            };
+                            /** @description Optional caller-supplied JSON object for harness-agnostic task metadata (for example `{ nativeAgent: 'reviewer' }`). */
+                            metadata?: {
                                 [key: string]: unknown;
                             };
                             /** @description Logical asset namespace key stored on AgentTask.key (inherits parent namespace when omitted). Separate from symbolic plan key. */
@@ -18124,6 +18248,7 @@ export interface paths {
                         providerMeta?: {
                             /** @enum {string} */
                             transport?: "cli" | "sdk";
+                            nativeAgent?: string;
                         };
                         harnessVariant?: string;
                         harnessVariantMeta?: {
@@ -23140,6 +23265,15 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
+                /** @description An extension's pre.schedule.fire hook blocked the run */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
             };
         };
         delete?: never;
@@ -26101,6 +26235,8 @@ export interface paths {
                                 } | null;
                                 isLeadTask: boolean;
                                 supportedSteerModes: ("steer" | "queue")[];
+                                attachments?: components["schemas"]["TaskAttachment"][];
+                                steeringMessages?: components["schemas"]["SteeringMessage"][];
                             };
                             chain: (components["schemas"]["AgentTask"] & {
                                 citations: {
@@ -26144,6 +26280,8 @@ export interface paths {
                                 } | null;
                                 isLeadTask: boolean;
                                 supportedSteerModes: ("steer" | "queue")[];
+                                attachments?: components["schemas"]["TaskAttachment"][];
+                                steeringMessages?: components["schemas"]["SteeringMessage"][];
                             })[];
                             /** @enum {string} */
                             access: "owner" | "write" | "read";
@@ -26159,6 +26297,7 @@ export interface paths {
                             /** @enum {string} */
                             readState?: "unread" | "read" | "later" | "done";
                             lastActivityAt?: string;
+                            shares?: components["schemas"]["SessionShares"];
                         };
                     };
                 };
@@ -33281,7 +33420,7 @@ export interface paths {
                             /** @enum {string} */
                             type: "event";
                             /** @enum {string} */
-                            eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned";
+                            eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned" | "app.row.created" | "app.row.updated" | "app.row.deleted" | "swarm:task.updated";
                             /** @description Start a run only when every given field matches the event payload. A field the payload lacks never matches. */
                             match?: {
                                 /** @description GitHub repository `owner/name` (payload `repo`). Compared case-insensitively. */
@@ -33294,6 +33433,16 @@ export interface paths {
                                 assignee?: string;
                                 /** @description Jira status the issue moved to (payload `status`). Compared case-insensitively. */
                                 status?: string;
+                                /** @description App id (payload `appId`). Required on `app.row.*`. Compared exactly. */
+                                appId?: string;
+                                /** @description Model name (payload `model`). Compared exactly. */
+                                model?: string;
+                                /** @description Start when any of these columns changed (payload `changed`). */
+                                changed?: string[];
+                                /** @description Wait-filter over the whole event payload: an object of dot paths compared by deep equality (`{"after.status": "failed"}`), or a JS predicate source `(payload) => boolean`. */
+                                where?: {
+                                    [key: string]: unknown;
+                                } | string;
                             };
                         })[];
                         cooldown?: {
@@ -33524,7 +33673,7 @@ export interface paths {
                             /** @enum {string} */
                             type: "event";
                             /** @enum {string} */
-                            eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned";
+                            eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned" | "app.row.created" | "app.row.updated" | "app.row.deleted" | "swarm:task.updated";
                             /** @description Start a run only when every given field matches the event payload. A field the payload lacks never matches. */
                             match?: {
                                 /** @description GitHub repository `owner/name` (payload `repo`). Compared case-insensitively. */
@@ -33537,6 +33686,16 @@ export interface paths {
                                 assignee?: string;
                                 /** @description Jira status the issue moved to (payload `status`). Compared case-insensitively. */
                                 status?: string;
+                                /** @description App id (payload `appId`). Required on `app.row.*`. Compared exactly. */
+                                appId?: string;
+                                /** @description Model name (payload `model`). Compared exactly. */
+                                model?: string;
+                                /** @description Start when any of these columns changed (payload `changed`). */
+                                changed?: string[];
+                                /** @description Wait-filter over the whole event payload: an object of dot paths compared by deep equality (`{"after.status": "failed"}`), or a JS predicate source `(payload) => boolean`. */
+                                where?: {
+                                    [key: string]: unknown;
+                                } | string;
                             };
                         })[];
                         cooldown?: {
@@ -34046,6 +34205,15 @@ export interface paths {
                             steps: components["schemas"]["WorkflowRunStepSlim"][];
                             parent?: components["schemas"]["WorkflowRunParent"];
                         };
+                    };
+                };
+                /** @description A row or task event run whose record the caller may not read */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
                 /** @description Run not found */
@@ -34927,6 +35095,9 @@ export interface components {
                 [key: string]: unknown;
             };
             followUpConfig?: components["schemas"]["FollowUpConfig"];
+            metadata?: {
+                [key: string]: unknown;
+            };
             /** @default false */
             wasPaused: boolean;
             /** Format: date-time */
@@ -35459,6 +35630,18 @@ export interface components {
             agentId: string | null;
             subject: string | null;
             createdAt: string;
+        };
+        ExtensionRuntimeGrants: {
+            extensionId: string;
+            activeVersion: number;
+            /** @description Content hash of the active version snapshot. Send it with `activeVersion` to grant. Null when the snapshot is missing. */
+            activeContentHash: string | null;
+            /** @description Granted operations of the active version and content hash, sorted */
+            operations: string[];
+            /** @description User who set the grants. Null for the operator key or without grants. */
+            grantedBy: string | null;
+            /** @description When the grants were set. Null without grants. */
+            grantedAt: string | null;
         };
         UserFavorite: {
             id: string;
@@ -36437,7 +36620,7 @@ export interface components {
                 /** @enum {string} */
                 type: "event";
                 /** @enum {string} */
-                eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned";
+                eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned" | "app.row.created" | "app.row.updated" | "app.row.deleted" | "swarm:task.updated";
                 /** @description Start a run only when every given field matches the event payload. A field the payload lacks never matches. */
                 match?: {
                     /** @description GitHub repository `owner/name` (payload `repo`). Compared case-insensitively. */
@@ -36450,6 +36633,16 @@ export interface components {
                     assignee?: string;
                     /** @description Jira status the issue moved to (payload `status`). Compared case-insensitively. */
                     status?: string;
+                    /** @description App id (payload `appId`). Required on `app.row.*`. Compared exactly. */
+                    appId?: string;
+                    /** @description Model name (payload `model`). Compared exactly. */
+                    model?: string;
+                    /** @description Start when any of these columns changed (payload `changed`). */
+                    changed?: string[];
+                    /** @description Wait-filter over the whole event payload: an object of dot paths compared by deep equality (`{"after.status": "failed"}`), or a JS predicate source `(payload) => boolean`. */
+                    where?: {
+                        [key: string]: unknown;
+                    } | string;
                 };
             })[];
             cooldown?: {
@@ -36731,7 +36924,7 @@ export interface components {
                 /** @enum {string} */
                 type: "event";
                 /** @enum {string} */
-                eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned";
+                eventName: "slack.message" | "azure-devops.work_item.assigned" | "azure-devops.work_item.commented" | "github.pull_request.opened" | "github.pull_request.ready_for_review" | "github.pull_request.synchronize" | "github.pull_request.closed" | "github.issue.opened" | "github.issue.assigned" | "github.issue.labeled" | "github.issue_comment.created" | "github.check_suite.completed" | "jira.issue.assigned" | "jira.issue.commented" | "jira.issue.transitioned" | "app.row.created" | "app.row.updated" | "app.row.deleted" | "swarm:task.updated";
                 /** @description Start a run only when every given field matches the event payload. A field the payload lacks never matches. */
                 match?: {
                     /** @description GitHub repository `owner/name` (payload `repo`). Compared case-insensitively. */
@@ -36744,6 +36937,16 @@ export interface components {
                     assignee?: string;
                     /** @description Jira status the issue moved to (payload `status`). Compared case-insensitively. */
                     status?: string;
+                    /** @description App id (payload `appId`). Required on `app.row.*`. Compared exactly. */
+                    appId?: string;
+                    /** @description Model name (payload `model`). Compared exactly. */
+                    model?: string;
+                    /** @description Start when any of these columns changed (payload `changed`). */
+                    changed?: string[];
+                    /** @description Wait-filter over the whole event payload: an object of dot paths compared by deep equality (`{"after.status": "failed"}`), or a JS predicate source `(payload) => boolean`. */
+                    where?: {
+                        [key: string]: unknown;
+                    } | string;
                 };
             })[];
             cooldown?: {
@@ -36809,6 +37012,8 @@ export interface components {
             workspace: {
                 sizeGb?: number;
             } | null;
+            /** @default null */
+            identity: string | null;
             /** @default null */
             ttlSec: number | null;
             /** @default true */
@@ -37432,6 +37637,146 @@ export interface operations {
             };
             /** @description The ext:<name> agent name is held by an agent that is not an extension identity */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    extensions_runtime_grants_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Runtime grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionRuntimeGrants"];
+                };
+            };
+            /** @description Extension not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    extensions_runtime_grants_replace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description The active version that the caller reviewed */
+                    version: number;
+                    /** @description The content hash of that version */
+                    contentHash: string;
+                    /** @description The complete new list of granted operations */
+                    operations: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description The stored runtime grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionRuntimeGrants"];
+                };
+            };
+            /** @description Invalid body or an unknown operation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Permission denied: an agent, a user without the admin role, or the operator key while RBAC is on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Extension not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The version or content hash is not the active one */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    extensions_runtime_grants_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The runtime grants after the revoke */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionRuntimeGrants"];
+                };
+            };
+            /** @description Permission denied: an agent, a user without the admin role, or the operator key while RBAC is on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Extension not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -41339,6 +41684,8 @@ export interface operations {
                         sizeGb?: number;
                     } | null;
                     /** @default null */
+                    identity?: string | null;
+                    /** @default null */
                     ttlSec?: number | null;
                     /** @default true */
                     enabled?: boolean;
@@ -41548,6 +41895,7 @@ export interface operations {
                     workspace?: {
                         sizeGb?: number;
                     } | null;
+                    identity?: string | null;
                     ttlSec?: number | null;
                     enabled?: boolean;
                 };

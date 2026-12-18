@@ -27,6 +27,7 @@ import { registerAppRollbackTool } from "./tools/app-rollback";
 import { registerAppRowTools } from "./tools/app-rows";
 import { registerAppSyncTool } from "./tools/app-sync";
 import { registerAppUpsertTool } from "./tools/app-upsert";
+import { registerAwaitTasksTool } from "./tools/await-tasks";
 import {
   registerBoardAddElementsTool,
   registerBoardCreateTool,
@@ -219,6 +220,7 @@ import { registerSwarmXTool } from "./tools/swarm-x";
 // Task pool capability
 import { registerSystemOneDecideTool } from "./tools/system-one-decide";
 import { registerTaskActionTool } from "./tools/task-action";
+import { registerTaskActionRunTool } from "./tools/task-action-run";
 import { CORE_TOOLS, PRELOADED_CORE_TOOLS } from "./tools/tool-config";
 // Tracker capability
 import {
@@ -544,6 +546,7 @@ export async function createServer(
     registerStoreProgressTool(server);
     registerMyAgentInfoTool(server);
     registerCancelTaskTool(server);
+    registerTaskActionRunTool(server);
     registerSubmitImprovementTool(server);
 
     // User identity tools
@@ -642,6 +645,7 @@ export async function createServer(
     registerListSchedulesTool(server);
     registerCreateScheduleTool(server);
     registerDeferTaskTool(server);
+    registerAwaitTasksTool(server);
     registerUpdateScheduleTool(server);
     registerPatchScheduleTool(server);
     registerDeleteScheduleTool(server);

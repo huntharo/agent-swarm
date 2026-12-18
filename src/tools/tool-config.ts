@@ -16,6 +16,7 @@ export const CORE_TOOLS = new Set([
   "send-task", // delegate subtasks
   "get-tasks", // list/filter tasks
   "defer-task", // complete now, wake up later to continue
+  "await-tasks", // wait for delegated results, defer on timeout
 
   // Memory (used at session start)
   "memory-search", // recall relevant context
@@ -297,9 +298,10 @@ export const DEFERRED_TOOLS = new Set([
   // External command routes (1)
   "swarm_x",
 
-  // Other (4)
+  // Other (5)
   "create-task-plan",
   "cancel-task",
+  "task-action-run",
   "inject-learning",
   "get-metrics",
 ]);

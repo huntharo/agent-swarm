@@ -36,7 +36,8 @@ const notForeground = () => false;
  * counts, and its row in an Unread list the operator is working through.
  *
  * Leaving is another session, another page, the phone's back, or anything
- * else that unmounts the pane. It writes the newest activity the pane
+ * else that unmounts the pane or turns it inactive (`active`: a pane kept
+ * mounted in the background tab pool). It writes the newest activity the pane
  * showed while the tab was visible and the window had the focus. Activity
  * that came in behind another tab or window stays unread. A session that
  * was never unread while in front gets no write, so Done and Later stay
@@ -48,7 +49,7 @@ const notForeground = () => false;
  * the tab writes nothing. A switch to another dashboard user drops the
  * visit: the write would land on the new user.
  */
-export function useMarkReadOnLeave(detail: SessionDetailResponse | undefined) {
+export function useMarkReadOnLeave(detail: SessionDetailResponse | undefined, active = true) {
   const { canTriage, markRead } = useSessionTriage();
   const { userId } = useCurrentUser();
   const queryClient = useQueryClient();
@@ -66,7 +67,7 @@ export function useMarkReadOnLeave(detail: SessionDetailResponse | undefined) {
   });
 
   useEffect(() => {
-    if (!canTriage || !userId || !rootId) return;
+    if (!active || !canTriage || !userId || !rootId) return;
     const pending = leaving.current;
     let current: Visit;
     if (pending && pending.visit.userId === userId && pending.visit.rootId === rootId) {
@@ -85,6 +86,7 @@ export function useMarkReadOnLeave(detail: SessionDetailResponse | undefined) {
     });
     return () => {
       stopListening();
+      if (visit.current === current) visit.current = null;
       const timer = setTimeout(() => {
         if (leaving.current?.timer === timer) leaving.current = null;
         const { seen, held } = current;
@@ -94,15 +96,15 @@ export function useMarkReadOnLeave(detail: SessionDetailResponse | undefined) {
       }, 0);
       leaving.current = { visit: current, timer };
     };
-  }, [canTriage, userId, rootId, queryClient]);
+  }, [active, canTriage, userId, rootId, queryClient]);
 
   useEffect(() => {
     const current = visit.current;
-    if (!current || current.userId !== userId || current.rootId !== rootId) return;
+    if (!active || !current || current.userId !== userId || current.rootId !== rootId) return;
     if (readState !== "unread" || !lastActivityAt) {
       current.seen = null;
       return;
     }
     if (foreground && !current.held) current.seen = lastActivityAt;
-  }, [userId, rootId, readState, lastActivityAt, foreground]);
+  }, [active, userId, rootId, readState, lastActivityAt, foreground]);
 }
