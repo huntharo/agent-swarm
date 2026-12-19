@@ -172,8 +172,10 @@ You can triage from the row menu, the keys, the session header, the bulk bar, an
 
 - An unread session shows a dot and a bold title.
 - A session becomes unread when it gets new activity after you read it.
-- Opening an unread session marks it read. Opening a session in Done or Later does not change its state.
-- **Mark read** and **Mark unread** (`u`) change the state by hand.
+- An unread session stays unread while it is open, so it keeps its place in an Unread list.
+- Leaving it marks it read: opening another session, going to another page, or going back on a phone. It marks the newest activity you saw while the tab was visible and focused. Activity that came in while you were away stays unread.
+- Leaving a session in Done or Later does not change its state. Closing the tab does not mark anything read.
+- **Mark read** and **Mark unread** (`u`) change the state by hand, at once. Mark unread on the open session holds when you leave it.
 - A session that has no read mark from you is unread only when it had activity in the last 7 days. Older sessions count as read, so your first visit does not show all your history as unread.
 
 The read state belongs to your dashboard user and lives on the server. It is the same in every browser.

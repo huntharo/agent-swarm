@@ -1,4 +1,9 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  matchMutation,
+  type QueryClient,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo } from "react";
 import { toast } from "sonner";
 import { useCurrentUser } from "@/contexts/current-user-context";
@@ -59,6 +64,27 @@ function writeFor(action: TriageAction, target: TriageTarget, now: string): Tria
 interface TriageVariables {
   targets: TriageTarget[];
   action: TriageAction;
+}
+
+/**
+ * Calls `listener` as each triage write starts, before it patches the
+ * caches, with the sessions it writes and its action. Returns the
+ * unsubscribe.
+ */
+export function onTriageWrite(
+  queryClient: QueryClient,
+  listener: (rootIds: string[], action: TriageAction) => void,
+): () => void {
+  return queryClient.getMutationCache().subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "pending") return;
+    if (!matchMutation({ mutationKey: TRIAGE_MUTATION_KEY }, event.mutation)) return;
+    const variables = event.mutation.state.variables as TriageVariables | undefined;
+    if (variables)
+      listener(
+        variables.targets.map((target) => target.rootId),
+        variables.action,
+      );
+  });
 }
 
 /**

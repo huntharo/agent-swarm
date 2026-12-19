@@ -257,17 +257,33 @@ test.describe("desktop", () => {
     await clean.assertClean();
   });
 
-  test("opening a session marks it read", async ({ page, api, swarm, seed, clean }) => {
+  test("an open session stays unread until you leave it", async ({
+    page,
+    api,
+    swarm,
+    seed,
+    clean,
+  }) => {
     const session = await startSession(api, seed!.user.id, "read");
+    const other = await startSession(api, seed!.user.id, "read next");
     // A running session hides the dot (the spinner says it); a settled one shows it.
     await api.post(`/api/tasks/${session.id}/cancel`, {});
+    await api.post(`/api/tasks/${other.id}/cancel`, {});
     await page.goto("/sessions");
-    const row = sessionRow(page.getByRole("tree", { name: "Sessions" }), session.title);
+    const tree = page.getByRole("tree", { name: "Sessions" });
+    const row = sessionRow(tree, session.title);
     await expect(row).toHaveAccessibleName(/^Unread\. /);
 
     await row.click();
     await expect(page).toHaveURL(new RegExp(`/sessions/${session.id}(\\?|$)`));
     await expect(page.getByRole("heading", { level: 2, name: session.title })).toBeVisible();
+    // Open and read: still unread, on screen and on the server.
+    await expect(row).toHaveAccessibleName(/^Unread\. /);
+    expect((await sessionFor(swarm, seed!.user.id, session.id)).readState).toBe("unread");
+
+    // Leaving it, for the next session, writes the read.
+    await sessionRow(tree, other.title).click();
+    await expect(page).toHaveURL(new RegExp(`/sessions/${other.id}(\\?|$)`));
     await expect(row).not.toHaveAccessibleName(/^Unread\. /);
     await expect
       .poll(async () => (await sessionFor(swarm, seed!.user.id, session.id)).readState)
@@ -278,10 +294,7 @@ test.describe("desktop", () => {
   test("Done moves the session to Done", async ({ page, api, swarm, seed, clean }) => {
     const session = await startSession(api, seed!.user.id, "done");
     await page.goto(`/sessions/${session.id}`);
-    // Opening the session writes the read mark first. Let it land, so the Done write is the last one.
-    await expect
-      .poll(async () => (await sessionFor(swarm, seed!.user.id, session.id)).readState)
-      .toBe("read");
+    // Opening the session writes nothing, so the Done write is the only one.
     const tree = page.getByRole("tree", { name: "Sessions" });
     // The Inbox is open. Done and No group start folded.
     const row = sessionRow(tree, session.title);
@@ -531,7 +544,7 @@ test.describe("desktop", () => {
     await clean.assertClean();
   });
 
-  test("marking an open session unread and returning from another tab marks it read", async ({
+  test("a retained tab counts as left, and Mark unread holds until the next visit", async ({
     page,
     api,
     swarm,
@@ -542,33 +555,40 @@ test.describe("desktop", () => {
     const sessionB = await startSession(api, seed!.user.id, "unread-return-b");
     await api.post(`/api/tasks/${sessionA.id}/cancel`, {});
     await api.post(`/api/tasks/${sessionB.id}/cancel`, {});
+    const readStateOfA = async () =>
+      (await sessionFor(swarm, seed!.user.id, sessionA.id)).readState;
+    const tabA = page.getByRole("tab", { name: new RegExp(sessionA.title) });
+    const tabB = page.getByRole("tab", { name: new RegExp(sessionB.title) });
 
+    // Open A: it stays unread while open.
     await page.goto(`/sessions/${sessionA.id}`);
     await expect(page.getByRole("heading", { level: 2, name: sessionA.title })).toBeVisible();
-    await expect
-      .poll(async () => (await sessionFor(swarm, seed!.user.id, sessionA.id)).readState)
-      .toBe("read");
+    expect(await readStateOfA()).toBe("unread");
 
-    // Mark A unread while open: it must remain unread until we leave and come back.
-    const markUnread = page
-      .getByRole("group", { name: "Triage" })
-      .getByRole("button", { name: "Mark unread" });
-    await markUnread.click();
-    await expect
-      .poll(async () => (await sessionFor(swarm, seed!.user.id, sessionA.id)).readState)
-      .toBe("unread");
-
-    // Switch to B (retaining A in the hidden LRU pool), then click A's tab to return.
+    // Switch to B (A stays mounted in the hidden pool): leaving A marks it read.
     const tree = page.getByRole("tree", { name: "Sessions" });
     await sessionRow(tree, sessionB.title).click();
     await expect(page.getByRole("heading", { level: 2, name: sessionB.title })).toBeVisible();
-    await page.getByRole("tab", { name: new RegExp(sessionA.title) }).click();
-    await expect(page.getByRole("heading", { level: 2, name: sessionA.title })).toBeVisible();
+    await expect.poll(readStateOfA).toBe("read");
 
-    // Reopening A without any new activity must mark it read again.
-    await expect
-      .poll(async () => (await sessionFor(swarm, seed!.user.id, sessionA.id)).readState)
-      .toBe("read");
+    // Back on A, Mark unread holds through leaving it.
+    await tabA.click();
+    await expect(page.getByRole("heading", { level: 2, name: sessionA.title })).toBeVisible();
+    await page
+      .getByRole("group", { name: "Triage" })
+      .getByRole("button", { name: "Mark unread" })
+      .click();
+    await expect.poll(readStateOfA).toBe("unread");
+    await tabB.click();
+    await expect(page.getByRole("heading", { level: 2, name: sessionB.title })).toBeVisible();
+    expect(await readStateOfA()).toBe("unread");
+
+    // The next visit to A reads it when it is left.
+    await tabA.click();
+    await expect(page.getByRole("heading", { level: 2, name: sessionA.title })).toBeVisible();
+    await tabB.click();
+    await expect(page.getByRole("heading", { level: 2, name: sessionB.title })).toBeVisible();
+    await expect.poll(readStateOfA).toBe("read");
     await clean.assertClean();
   });
 
