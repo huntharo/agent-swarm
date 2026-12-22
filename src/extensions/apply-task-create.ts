@@ -1,5 +1,6 @@
+import { claimsExtensionActor } from "@desplega/extensions/runtime-operations";
 import { explicitModelErrorForAgent } from "../be/model-validation";
-import type { RequestInfo } from "../tools/utils";
+import { type RequestInfo, requestExtension } from "../tools/utils";
 import { type CreateTaskOptions, CreateTaskOptionsSchema } from "../types";
 import { scrubSecrets } from "../utils/secret-scrubber";
 import { workflowEventBus } from "../workflows/event-bus";
@@ -88,7 +89,10 @@ function scrubFields<T extends object>(fields: T): T {
 export async function applyPreTaskCreate(
   args: ApplyPreTaskCreateArgs,
 ): Promise<ApplyPreTaskCreateResult> {
-  const creatingExtensionId = extensionIdForAgent(args.requestInfo?.agentId);
+  // A principal-mode extension names itself; a legacy one is known by its `ext:` agent.
+  const creatingExtensionId =
+    (args.requestInfo && requestExtension(args.requestInfo)?.extensionId) ??
+    extensionIdForAgent(args.requestInfo?.agentId);
   const creatingExtension = creatingExtensionId
     ? listRegistered().find((loaded) => loaded.record.id === creatingExtensionId)
     : undefined;
@@ -101,9 +105,10 @@ export async function applyPreTaskCreate(
     extension: TaskBlockedEvent["extension"],
   ): ApplyPreTaskCreateResult => {
     const { options, requestInfo } = args;
+    const scrubbedReason = scrubSecrets(reason);
     const event: TaskBlockedEvent = {
       extension,
-      reason: scrubSecrets(reason),
+      reason: scrubbedReason,
       origin,
       source: options.source,
       requester: scrubFields({
@@ -135,7 +140,7 @@ export async function applyPreTaskCreate(
         scrubSecrets(error instanceof Error ? error.message : String(error)),
       );
     }
-    return { kind: "blocked", reason: event.reason, extension };
+    return { kind: "blocked", reason: scrubbedReason, extension };
   };
 
   // The last extension that rewrote `model` or `agentId`. The final pair is re-checked
@@ -171,6 +176,15 @@ export async function applyPreTaskCreate(
           if (
             !MODIFIABLE_OPTION_KEY_SET.has(key) ||
             (key === "dir" && currentOptions.parentTaskId)
+          ) {
+            warnDroppedKey(extension.name, key);
+            continue;
+          }
+          // An extension creator is the identity its scope rules trust (extensionActorId): no
+          // gate sets one, and no gate changes the creator of a task that an extension sends.
+          if (
+            key === "creatorAgentId" &&
+            (claimsExtensionActor(value) || claimsExtensionActor(currentOptions.creatorAgentId))
           ) {
             warnDroppedKey(extension.name, key);
             continue;

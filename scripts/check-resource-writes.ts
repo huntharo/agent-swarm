@@ -111,6 +111,73 @@ export const RESOURCE_WRITES: readonly ResourceWrites[] = [
     repository: "scripts",
     allowedCallers: {},
   },
+  {
+    resource: "skill",
+    operations: "src/be/resources/skills.ts",
+    mutations: [
+      "createSkill",
+      "updateSkill",
+      "deleteSkill",
+      "upsertSkillFile",
+      "upsertSkillFiles",
+      "deleteSkillFile",
+      "setSkillUpdatedBy",
+      "insertSkill",
+      "bumpSkillVersion",
+      "setUpdatedBy",
+    ],
+    repository: "skills",
+    allowedCallers: {},
+  },
+  {
+    // Skill installs live in the agents repository: `getStorage().repos.agents.installSkill`.
+    resource: "skill install",
+    operations: "src/be/resources/skills.ts",
+    mutations: [
+      "installSkill",
+      "uninstallSkill",
+      "toggleAgentSkill",
+      "installSystemDefaultSkillsForAgent",
+      "setSkillActive",
+      "installSkillIfAbsent",
+      "deleteAgentSkills",
+    ],
+    repository: "agents",
+    allowedCallers: {},
+  },
+  {
+    // The extension installer (src/be/extensions/assets.ts) is the only writer of a profile.
+    // No HTTP or MCP route writes one: they read through the operations module.
+    resource: "agent profile",
+    operations: "src/be/resources/agent-profiles.ts",
+    mutations: ["insertProfile", "updateProfileContent", "deleteProfile"],
+    repository: "agentProfiles",
+    allowedCallers: {},
+  },
+  {
+    // The app definition: the `apps` row, its versions and the schema migration that writes
+    // rows with it. Row, user-config, sync and action writes are not the definition. The
+    // extension installer (src/be/extensions/assets.ts) writes package apps through the
+    // operations module too (createManagedApp, updateManagedApp, deleteManagedApp).
+    resource: "swarm app",
+    operations: "src/be/resources/apps.ts",
+    mutations: [
+      "createApp",
+      "updateApp",
+      "deleteApp",
+      "snapshotApp",
+      "rollbackApp",
+      "migrateAppSchema",
+      "commitAppDefinitionWrite",
+      "importAppBundle",
+      "createAppVersion",
+      "insertApp",
+      "deleteAppFavorites",
+      "insertAppVersion",
+    ],
+    repository: "pages",
+    allowedCallers: {},
+  },
 ];
 
 /** The repo path of an import specifier without its extension, or null for a package. */

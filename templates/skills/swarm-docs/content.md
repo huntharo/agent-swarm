@@ -158,6 +158,7 @@ Fetch the page as markdown: `curl -fsSL https://docs.agent-swarm.dev/llms.mdx/do
 - [Cursor](https://docs.agent-swarm.dev/docs/guides/provider-auth/cursor). Reference.
 - [Amp](https://docs.agent-swarm.dev/docs/guides/provider-auth/amp). Reference.
 - [Grok](https://docs.agent-swarm.dev/docs/guides/provider-auth/grok). Reference.
+- [Mistral Vibe](https://docs.agent-swarm.dev/docs/guides/provider-auth/vibe). Reference.
 - [fx](https://docs.agent-swarm.dev/docs/guides/provider-auth/fx). Reference.
 - [DeepSeek Harness (dsh)](https://docs.agent-swarm.dev/docs/guides/provider-auth/dsh). Reference.
 - [x402 Payments](https://docs.agent-swarm.dev/docs/guides/x402-payments). Reference.
@@ -208,5 +209,6 @@ Fetch the page as markdown: `curl -fsSL https://docs.agent-swarm.dev/llms.mdx/do
 - [CLI Reference](https://docs.agent-swarm.dev/docs/reference/cli)
 - [The `x` command](https://docs.agent-swarm.dev/docs/reference/x-command)
 - [Telemetry](https://docs.agent-swarm.dev/docs/reference/telemetry)
+- [Extension registry API](https://docs.agent-swarm.dev/docs/reference/extension-registry-api)
 - [Contributing](https://docs.agent-swarm.dev/docs/contributing)
 <!-- docs-index:end -->

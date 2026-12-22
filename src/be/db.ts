@@ -201,6 +201,7 @@ import {
 } from "../utils/config-env-export";
 import { MASKED_SECRET_VALUE } from "../utils/config-secrets";
 import { deriveProviderFromKeyType } from "../utils/credentials";
+import { isMarketplaceEnabled } from "../utils/env-flag";
 import type { RateLimitWindowTelemetry, SpendCap } from "../utils/error-tracker";
 import { getGitHubHostForSql } from "../utils/github-host";
 import { extractGitHubPullRequestUrls } from "../utils/github-pull-request";
@@ -432,6 +433,7 @@ export {
 
 import type { ScriptRunFilter } from "./db/script-runs";
 
+export { setScheduledTaskCreator, setWorkflowCreator } from "./db/asset-creators";
 export {
   AssetKeyMovesBlockedError,
   assertAssetKeyMovesAllowed,
@@ -730,6 +732,7 @@ export interface SlackMessageRecord {
   deliveryLastError?: string;
   /** Tree rows only: set once the thread has no render work left. */
   closedAt?: string;
+  createdBy?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -4987,7 +4990,7 @@ export interface UpdateScheduledTaskData {
   cronExpression?: string | null;
   intervalMs?: number | null;
   taskTemplate?: string | null;
-  taskType?: string;
+  taskType?: string | null;
   tags?: string[];
   priority?: number;
   targetAgentId?: string | null;
@@ -5249,7 +5252,7 @@ export async function getSwarmConfigs(filters?: {
 
 /**
  * Global configs that are allowed to flow into process.env.
- * Reserved env-only keys are filtered in SQL before decryption so a corrupted
+ * Reserved env-only keys are filtered before decryption so a corrupted
  * legacy reserved row cannot block startup or reload. Process-control keys
  * (`isApiProcessControlEnvKey`) and keys that cannot be env names stay out too.
  */
@@ -5267,6 +5270,7 @@ export async function getInjectableGlobalConfigs(): Promise<SwarmConfig[]> {
   return rows
     .filter(
       (row) =>
+        !isReservedConfigKey(row.key) &&
         !isInternalConfigKey(row.key) &&
         !isApiProcessControlEnvKey(row.key) &&
         !invalidConfigKeyError(row.key) &&
@@ -5500,9 +5504,10 @@ export async function getResolvedConfig(
     }
   }
 
-  // The worker entrypoint exports resolved config before the runner starts.
+  // The worker entrypoint exports resolved config before the runner starts, so a
+  // legacy reserved row must not replace the deployment value.
   return Array.from(configMap.values())
-    .filter((config) => config.key.toUpperCase() !== TEST_MODE_ENV_KEY)
+    .filter((config) => !isReservedConfigKey(config.key))
     .sort((a, b) => a.key.localeCompare(b.key));
 }
 
@@ -7490,6 +7495,7 @@ export interface ApprovalRequest {
   timeoutSeconds: number | null;
   expiresAt: string | null;
   notificationChannels: unknown[] | null;
+  createdByAgentId?: string | null;
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
@@ -7516,6 +7522,7 @@ function rowToApprovalRequest(row: ApprovalRequestRow): ApprovalRequest {
     timeoutSeconds: row.timeoutSeconds,
     expiresAt: normalizeDate(row.expiresAt),
     notificationChannels: row.notificationChannels ? JSON.parse(row.notificationChannels) : null,
+    createdByAgentId: row.createdByAgentId ?? null,
     createdBy: row.created_by ?? undefined,
     createdAt: normalizeDateRequired(row.createdAt),
     updatedAt: normalizeDateRequired(row.updatedAt),
@@ -7532,6 +7539,7 @@ export async function createApprovalRequest(data: {
   sourceTaskId?: string;
   timeoutSeconds?: number;
   notificationChannels?: unknown[];
+  createdByAgentId?: string;
   createdBy?: string;
   requireActionableWorkflow?: boolean;
 }): Promise<ApprovalRequest> {
@@ -7585,6 +7593,7 @@ export async function createApprovalRequest(data: {
       notificationChannels: data.notificationChannels
         ? JSON.stringify(data.notificationChannels)
         : null,
+      createdByAgentId: data.createdByAgentId ?? null,
       createdBy: data.createdBy ?? null,
       now,
     });
@@ -8503,8 +8512,11 @@ export async function getAgentSkills(
 
   // Deduplicate by name — personal skills take precedence (already sorted first)
   const seen = new Set<string>();
+  // The seeded skill tells agents to give marketplace links, which are dead while the page is off.
+  const hideDiscovery = !isMarketplaceEnabled();
   return rows
     .filter((r) => {
+      if (hideDiscovery && r.systemDefault === 1 && r.name === "extension-discovery") return false;
       if (seen.has(r.name)) return false;
       seen.add(r.name);
       return true;
@@ -8903,6 +8915,8 @@ export interface ApiKeyStatus {
   lastAuthFailureAt: string | null;
   lastValidationError: string | null;
   lastValidationFailedAt: string | null;
+  /** When the provider stops accepting the key; null when no expiry is known. */
+  expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -8933,6 +8947,8 @@ function rowToApiKeyStatus(row: ApiKeyStatusRow): ApiKeyStatus {
 export interface AvailableKeyIndicesResult {
   availableIndices: number[];
   rejectedIndices: number[];
+  /** Rejected indices whose key is past its expiry: no draw may take one. */
+  expiredIndices: number[];
   /** Indices excluded only by an active model-scoped window block (not key-wide). */
   modelBlockedIndices: number[];
   /** ISO of the earliest resetsAt among modelBlockedIndices, or null when none. */
@@ -9019,8 +9035,16 @@ export async function getAvailableKeyIndices(
   const spendCappedIndices = [
     ...new Set(rows.filter((r) => r.status === "rate_limited" && r.spendCap).flatMap(positionsOf)),
   ];
+  const expiredIndices = [
+    ...new Set(
+      rows.filter((row) => row.expiresAt !== null && row.expiresAt <= now).flatMap(positionsOf),
+    ),
+  ];
   const rejectedIndices = [
-    ...new Set(rows.filter((row) => row.lastValidationFailedAt !== null).flatMap(positionsOf)),
+    ...new Set([
+      ...rows.filter((row) => row.lastValidationFailedAt !== null).flatMap(positionsOf),
+      ...expiredIndices,
+    ]),
   ];
   for (const index of rejectedIndices) blockedIndices.add(index);
 
@@ -9107,6 +9131,7 @@ export async function getAvailableKeyIndices(
   return {
     availableIndices,
     rejectedIndices,
+    expiredIndices,
     modelBlockedIndices,
     seatBlockedIndices,
     spendCappedIndices,

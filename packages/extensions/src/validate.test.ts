@@ -152,15 +152,23 @@ describe("validateBundleStructure", () => {
     });
   });
 
-  test("requires assets.hooks and rejects missing hook files", () => {
-    const missingField = validateBundleStructure({
-      manifest: { ...baseManifest, assets: { scripts: baseManifest.assets.scripts } },
-      files: { "scripts/daily-report.ts": "export default async () => 'ok';\n" },
+  test("assets.hooks is optional, and a set hooks path must name a file", () => {
+    const scriptsOnly = { ...baseManifest, assets: { scripts: baseManifest.assets.scripts } };
+    const scriptFiles = { "scripts/daily-report.ts": "export default async () => 'ok';\n" };
+    expect(validateBundleStructure({ manifest: scriptsOnly, files: scriptFiles })).toEqual({
+      ok: true,
+      manifest: scriptsOnly,
     });
-    expect(missingField.ok).toBe(false);
-    if (!missingField.ok) {
-      expect(missingField.diagnostics.join("\n")).toContain("assets.hooks");
-    }
+    // Without assets.hooks, a hooks file is a file the manifest does not reference.
+    expect(
+      validateBundleStructure({
+        manifest: scriptsOnly,
+        files: { ...scriptFiles, "hooks.ts": "export default () => {};\n" },
+      }),
+    ).toEqual({
+      ok: false,
+      diagnostics: ["Files not referenced by the manifest are not allowed: hooks.ts"],
+    });
 
     const { "hooks.ts": _hooks, ...filesWithoutHook } = baseFiles;
     expect(validateBundleStructure({ manifest: baseManifest, files: filesWithoutHook })).toEqual({
@@ -188,8 +196,8 @@ describe("validateBundleStructure", () => {
     ).toEqual({
       ok: false,
       diagnostics: [
-        'Unsafe bundle file path: "../escape.ts"',
-        'Unsafe bundle file path: "nested/../escape.ts"',
+        'Unsafe extension file path: "../escape.ts"',
+        'Unsafe extension file path: "nested/../escape.ts"',
       ],
     });
   });
@@ -245,11 +253,15 @@ describe("manifest schema diagnostics", () => {
       withAssets({ hooks: "hooks.ts", scripts, schedules: [schedule] });
     const badPath =
       "Must be a relative POSIX file path without empty, dot, or parent segments, at most 256 characters";
-    const missingString = "Invalid input: expected string, received undefined";
+    const noHooksNoAssets = "An extension needs hooks or at least one asset";
 
     const cases: Array<[label: string, manifest: unknown, diagnostics: string[]]> = [
-      ["missing hooks", withAssets({ scripts }), [`assets.hooks: ${missingString}`]],
-      ["empty assets", withAssets({}), [`assets.hooks: ${missingString}`]],
+      ["no hooks and no assets", withAssets({}), [`assets: ${noHooksNoAssets}`]],
+      [
+        "no hooks and empty asset lists",
+        withAssets({ scripts: [] }),
+        [`assets: ${noHooksNoAssets}`],
+      ],
       ["bad hooks path", withAssets({ hooks: "../escape.ts" }), [`assets.hooks: ${badPath}`]],
       [
         "bad script path",
@@ -267,9 +279,77 @@ describe("manifest schema diagnostics", () => {
         [`assets.skills.0.dir: ${badPath}`],
       ],
       [
-        "schedule without script",
+        "schedule without a target",
         withSchedule({ name: "demo-none", intervalMs: 60 }),
-        [`assets.schedules.0.script: ${missingString}`],
+        ["assets.schedules.0: schedule needs exactly one target: script, workflow or task"],
+      ],
+      [
+        "schedule with two targets",
+        withSchedule({
+          name: "demo-two",
+          script: "demo-run",
+          workflow: "demo-flow",
+          intervalMs: 60,
+        }),
+        ["assets.schedules.0: schedule needs exactly one target: script, workflow or task"],
+      ],
+      [
+        "fields of another target",
+        withSchedule({
+          name: "demo-stray",
+          task: "prompts/daily.md",
+          args: { a: 1 },
+          intervalMs: 60,
+        }),
+        ['assets.schedules.0.args: schedule field "args" belongs to another target'],
+      ],
+      [
+        "task fields on a script target",
+        withSchedule({
+          name: "demo-stray2",
+          script: "demo-run",
+          taskType: "digest",
+          tags: ["a"],
+          modelTier: "smol",
+          intervalMs: 60,
+        }),
+        [
+          'assets.schedules.0.taskType: schedule field "taskType" belongs to another target',
+          'assets.schedules.0.tags: schedule field "tags" belongs to another target',
+          'assets.schedules.0.modelTier: schedule field "modelTier" belongs to another target',
+        ],
+      ],
+      [
+        "reserved task type, repeated placeholders, non-Markdown prompt",
+        withSchedule({
+          name: "demo-task",
+          task: "prompts/daily.txt",
+          taskType: "deferred",
+          placeholders: ["REPO_URL", "REPO_URL"],
+          intervalMs: 60,
+        }),
+        [
+          "assets.schedules.0.task: schedule task must be the path of a Markdown (.md) file",
+          'assets.schedules.0.taskType: task type "deferred" is reserved for the swarm',
+          "assets.schedules.0.placeholders: schedule placeholders must not repeat a value",
+        ],
+      ],
+      [
+        "a bad placeholder name",
+        withSchedule({
+          name: "demo-flow",
+          workflow: "demo-report",
+          placeholders: ["1BAD"],
+          intervalMs: 60,
+        }),
+        [
+          "assets.schedules.0.placeholders.0: must start with a letter and hold only letters, digits and _ (at most 64 characters)",
+        ],
+      ],
+      [
+        "unprefixed workflow target",
+        withSchedule({ name: "demo-flow", workflow: "other-flow", intervalMs: 60 }),
+        ['assets.schedules.0.workflow: schedule workflow must start with "demo-"'],
       ],
       [
         "schedule undeclared script",
@@ -338,6 +418,179 @@ describe("manifest schema diagnostics", () => {
         ok: false,
         diagnostics,
       });
+    }
+  });
+
+  test("rejects built-in-only metadata fields in external and built-in manifests", () => {
+    const manifestWith = (extra: Record<string, unknown>) => ({
+      ...baseManifest,
+      ...extra,
+    });
+    const cases: Array<[string, unknown, string]> = [
+      ["top-level retired", manifestWith({ retired: ["old"] }), 'Unrecognized key: "retired"'],
+      [
+        "skill systemDefault",
+        {
+          ...baseManifest,
+          assets: {
+            skills: [{ dir: "skills/swarm-reports-guide", systemDefault: true }],
+          },
+        },
+        'Unrecognized key: "systemDefault"',
+      ],
+      [
+        "schedule autoEnableCandidate",
+        {
+          ...baseManifest,
+          assets: {
+            schedules: [
+              {
+                name: "swarm-reports-morning",
+                task: "prompts/morning.md",
+                cronExpression: "0 9 * * *",
+                autoEnableCandidate: true,
+              },
+            ],
+          },
+        },
+        'Unrecognized key: "autoEnableCandidate"',
+      ],
+      [
+        "script adoptHashes",
+        {
+          ...baseManifest,
+          assets: {
+            scripts: [
+              {
+                name: "swarm-reports-daily",
+                file: "scripts/daily-report.ts",
+                description: "Daily",
+                adoptHashes: ["abc"],
+              },
+            ],
+          },
+        },
+        'Unrecognized key: "adoptHashes"',
+      ],
+    ];
+    for (const [label, manifest, expected] of cases) {
+      const strict = validateBundleStructure({ manifest, files: baseFiles });
+      expect(strict.ok, `${label} (default)`).toBe(false);
+      if (!strict.ok) expect(strict.diagnostics.join("\n")).toContain(expected);
+
+      const builtin = validateBundleStructure(
+        { manifest, files: baseFiles },
+        { requireNamePrefix: false, allowBuiltinScheduleMetadata: true },
+      );
+      expect(builtin.ok, `${label} (builtin)`).toBe(false);
+      if (!builtin.ok) expect(builtin.diagnostics.join("\n")).toContain(expected);
+    }
+  });
+
+  test("trusted built-in options waive only prefix and seeded schedule metadata", () => {
+    const builtinManifest = {
+      name: "swarm-reports",
+      description: "Built-in reports",
+      version: "1.0.0",
+      runtime: "api",
+      assets: {
+        scripts: [{ name: "swarm-update-check", file: "scripts/check.ts", description: "Check" }],
+        workflows: [{ file: "workflows/dreaming.yaml" }],
+        schedules: [
+          {
+            name: "daily-swarm-update-check",
+            script: "swarm-update-check",
+            cronExpression: "0 9 * * *",
+            taskType: "Daily Agent-Swarm Update Check",
+            tags: ["operations", "release"],
+          },
+          {
+            name: "dreaming-daily",
+            workflow: "dreaming",
+            cronExpression: "0 3 * * *",
+            taskType: "Dreaming Daily Trigger",
+            tags: ["memory"],
+          },
+          {
+            name: "daily-status-report",
+            task: "prompts/daily.md",
+            cronExpression: "0 18 * * *",
+            taskType: "Daily Status Report",
+            tags: ["operations"],
+          },
+        ],
+      },
+    };
+    const files = {
+      "scripts/check.ts": "export default async () => 'ok';\n",
+      "workflows/dreaming.yaml": "name: dreaming\n",
+      "prompts/daily.md": "Summarize daily status.\n",
+    };
+
+    // Strict default rejects unprefixed names and legacy schedule metadata.
+    const rejected = validateBundleStructure({ manifest: builtinManifest, files });
+    expect(rejected.ok).toBe(false);
+
+    // Built-in options accept them while still checking structure and files.
+    const accepted = validateBundleStructure(
+      { manifest: builtinManifest, files },
+      { requireNamePrefix: false, allowBuiltinScheduleMetadata: true },
+    );
+    expect(accepted.ok).toBe(true);
+
+    // Reserved task types (any case) and duplicate names still fail under built-in options.
+    const reserved = validateBundleStructure(
+      {
+        manifest: {
+          ...builtinManifest,
+          assets: {
+            schedules: [
+              {
+                name: "daily-status-report",
+                task: "prompts/daily.md",
+                cronExpression: "0 18 * * *",
+                taskType: "Deferred",
+              },
+            ],
+          },
+        },
+        files: { "prompts/daily.md": "Hi\n" },
+      },
+      { requireNamePrefix: false, allowBuiltinScheduleMetadata: true },
+    );
+    expect(reserved.ok).toBe(false);
+    if (!reserved.ok) {
+      expect(reserved.diagnostics).toContain(
+        'assets.schedules.0.taskType: task type "Deferred" is reserved for the swarm',
+      );
+    }
+
+    // modelTier still belongs only to task targets, even under built-in options.
+    const strayModelTier = validateBundleStructure(
+      {
+        manifest: {
+          ...builtinManifest,
+          assets: {
+            scripts: builtinManifest.assets.scripts,
+            schedules: [
+              {
+                name: "daily-swarm-update-check",
+                script: "swarm-update-check",
+                cronExpression: "0 9 * * *",
+                modelTier: "smol",
+              },
+            ],
+          },
+        },
+        files: { "scripts/check.ts": files["scripts/check.ts"] },
+      },
+      { requireNamePrefix: false, allowBuiltinScheduleMetadata: true },
+    );
+    expect(strayModelTier.ok).toBe(false);
+    if (!strayModelTier.ok) {
+      expect(strayModelTier.diagnostics).toContain(
+        'assets.schedules.0.modelTier: schedule field "modelTier" belongs to another target',
+      );
     }
   });
 });

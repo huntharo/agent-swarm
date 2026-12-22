@@ -1,8 +1,8 @@
 # @desplega/extensions
 
-This private workspace package holds pure extension bundle contracts and helpers: manifest schemas, bundle structural validation, asset specs, skill frontmatter parsing, and content hashing.
+This private workspace package holds pure extension bundle contracts and helpers: manifest schemas, bundle structural validation, asset specs, operator fields per asset kind, skill frontmatter parsing, and content hashing.
 
-The package uses subpath exports instead of a single `"."` entry so a later dashboard import of `schemas` does not pull in `node:crypto`.
+The package uses subpath exports instead of a single `"."` entry so a later dashboard import of `schemas` does not pull in `node:crypto`. Only `runtime-scan` (the scan of the operations that extension code uses) imports `typescript`.
 
 ## Import boundary
 

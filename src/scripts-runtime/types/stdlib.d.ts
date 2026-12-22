@@ -549,15 +549,16 @@ declare module "swarm-sdk" {
 
   export interface SwarmSdk {
     // --- memory ---
+    /** Extensions omit `scope` to search their granted read scope (`agent`, `swarm`, or `all`). */
     memory_search(args: {
       query: string;
-      intent: string;
+      intent?: string;
       scope?: "all" | "agent" | "swarm";
       limit?: number;
       source?: string;
       keyPrefix?: string;
     }): Promise<unknown>;
-    memory_get(args: { memoryId?: string; id?: string; intent: string }): Promise<unknown>;
+    memory_get(args: { memoryId?: string; id?: string; intent?: string }): Promise<unknown>;
     memory_rate(args: {
       id?: string;
       memoryId?: string;
@@ -821,7 +822,7 @@ declare module "swarm-sdk" {
     memory_delete(args: { id: string }): Promise<unknown>;
     memory_store(args: {
       content: string;
-      name: string;
+      name?: string;
       scope?: "agent" | "swarm";
       tags?: string[];
       taskId?: string;
@@ -976,6 +977,7 @@ declare module "swarm-sdk" {
     workflow_trigger(args: {
       id: string;
       triggerData?: Record<string, unknown>;
+      /** Default true: return after the run's instant steps. An extension's call defaults to false. */
       wait?: boolean;
       idempotencyKey?: string;
     }): Promise<unknown>;
@@ -1027,10 +1029,19 @@ declare module "swarm-sdk" {
           },
     ): Promise<unknown>;
     extension_list(args?: { enabledOnly?: boolean }): Promise<unknown>;
+    extension_search(args?: {
+      query?: string;
+      category?: string;
+      limit?: number;
+    }): Promise<unknown>;
     extension_delete(args: { id: string }): Promise<unknown>;
     extension_enable(args: { id: string }): Promise<unknown>;
     extension_disable(args: { id: string }): Promise<unknown>;
     extension_activate_version(args: { id: string; version: number }): Promise<unknown>;
+    extension_asset_detach(args: {
+      kind: "script" | "schedule" | "workflow" | "skill";
+      id: string;
+    }): Promise<unknown>;
 
     // --- runtime pools ---
     runtime_pool_list(args?: Record<string, never>): Promise<unknown>;
@@ -1044,6 +1055,7 @@ declare module "swarm-sdk" {
       harnessProvider?: string;
       maxTasks?: number;
       templateId?: string;
+      agentProfile?: { id: string; revision: number; includeSetupScript?: boolean };
     }): Promise<unknown>;
     runtime_controller_list(args?: Record<string, never>): Promise<unknown>;
 
@@ -1550,7 +1562,7 @@ declare module "swarm-sdk" {
     db: ScriptDb;
     stdlib: ScriptStdlib;
     logger: ScriptLogger;
-    // Each SDK_NAMESPACES entry (src/scripts-runtime/sdk-allowlist.ts) needs a typed `<ns>` key here.
+    // Each SDK_NAMESPACES entry (packages/extensions/src/script-sdk.ts) needs a typed `<ns>` key here.
     /** Primitive objects on your default agent-fs drive (object-* tools). */
     objects: ObjectsNamespace;
     /** Sheets on your default agent-fs drive (sheet-* tools). */

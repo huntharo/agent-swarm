@@ -4,8 +4,10 @@ import {
   canonicalFiles,
   computeContentHash,
   hashOf,
+  scheduleHash,
   scriptHash,
   skillHash,
+  workflowHash,
 } from "./hashes";
 import type { ExtensionManifest } from "./schemas";
 import { parseSkillContent } from "./skill-parser";
@@ -164,6 +166,58 @@ describe("hashes", () => {
     });
   });
 
+  test("a schedule or workflow without targets, placeholders or requires keeps its package hash", () => {
+    // The package fields before agent-task and workflow targets (extensions stack, step 7.5).
+    const { name, description, targetType, workflowId, taskTemplate, scriptName, scriptArgs } =
+      schedule;
+    expect(scheduleHash(schedule)).toBe(
+      hashOf({ name, description, targetType, workflowId, taskTemplate, scriptName, scriptArgs }),
+    );
+    expect(workflowHash(workflow)).toBe(
+      hashOf({
+        name: workflow.name,
+        definition: workflow.definition,
+        triggerSchema: workflow.triggerSchema,
+      }),
+    );
+  });
+
+  test("targets, placeholders and requires are package content; the model tier and tags are not", () => {
+    const task: ScheduleSpec = {
+      ...schedule,
+      targetType: "agent-task",
+      taskTemplate: "Summarize {{REPO_URL}}",
+      scriptName: "",
+      scriptArgs: {},
+      taskType: "digest",
+      tags: ["daily"],
+      requiredParams: ["REPO_URL"],
+      requires: ["github"],
+    };
+    const hash = scheduleHash(task);
+    for (const changed of [
+      { taskType: "report" },
+      { requiredParams: ["REPO"] },
+      { requires: ["slack"] },
+      { taskTemplate: "Other" },
+    ]) {
+      expect(scheduleHash({ ...task, ...changed })).not.toBe(hash);
+    }
+    expect(scheduleHash({ ...task, modelTier: "smart" })).toBe(hash);
+    // Tags are an operator setting for every target: the package only seeds them.
+    expect(scheduleHash({ ...task, tags: ["weekly"] })).toBe(hash);
+    expect(scheduleHash({ ...task, tags: undefined })).toBe(hash);
+    expect(scheduleHash({ ...task, cronExpression: "0 10 * * *" })).toBe(hash);
+    const target: ScheduleSpec = {
+      ...schedule,
+      targetType: "workflow",
+      workflowName: "daily-flow",
+    };
+    expect(scheduleHash({ ...target, workflowName: "other-flow" })).not.toBe(scheduleHash(target));
+    expect(workflowHash({ ...workflow, requires: ["slack"] })).not.toBe(workflowHash(workflow));
+    expect(workflowHash({ ...workflow, requiredParams: ["X"] })).not.toBe(workflowHash(workflow));
+  });
+
   test("non-ASCII script and skill digests", () => {
     expect(
       scriptHash({
@@ -235,6 +289,17 @@ Body line
       { path: "b.md", content: "b" },
     ];
     expect(skillHash(spec, filesA)).toBe(skillHash(spec, filesB));
+
+    const swarmSpec = skillSpecOf(raw, parsed, false, {
+      scope: "swarm",
+      systemDefault: true,
+      userInvocable: false,
+    });
+    expect(swarmSpec.scope).toBe("swarm");
+    expect(swarmSpec.systemDefault).toBe(true);
+    expect(swarmSpec.userInvocable).toBe(false);
+    expect(swarmSpec.isComplex).toBe(false);
+    expect(skillHash(swarmSpec, [])).not.toBe(skillHash(skillSpecOf(raw, parsed, false), []));
   });
 
   test("bundleContentHash sorts file paths with localeCompare and preserves manifest order", () => {

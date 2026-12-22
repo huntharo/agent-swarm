@@ -434,7 +434,7 @@ test.describe("desktop", () => {
   }) => {
     // Enable steering in stats so /steering-messages polling is exercised too.
     await page.route("**/api/stats", async (route) => {
-      const response = await route.fetch();
+      const response = await route.fetch({ maxRetries: 2 });
       const body = (await response.json()) as Record<string, unknown>;
       await route.fulfill({ response, json: { ...body, steeringEnabled: true } });
     });
@@ -621,10 +621,12 @@ test.describe("desktop", () => {
     };
     expect((await fetch(`${swarm.apiUrl}/api/poll`, { headers })).ok).toBe(true);
 
+    // User uploads land on the API's local-fs provider, so they keep the file chip.
     const file1 = {
       id: randomUUID(),
       taskId: sessionA.id,
       kind: "shared-fs",
+      providerId: "local-fs",
       name: "alpha-report.txt",
       path: "/files/alpha-report.txt",
       mimeType: "text/plain",
@@ -636,6 +638,7 @@ test.describe("desktop", () => {
       id: randomUUID(),
       taskId: sessionA.id,
       kind: "shared-fs",
+      providerId: "local-fs",
       name: "beta-addendum.txt",
       path: "/files/beta-addendum.txt",
       mimeType: "text/plain",
@@ -655,7 +658,7 @@ test.describe("desktop", () => {
     // Control batched attachments returned by GET /api/sessions/:id after completion.
     let batchedAttachments: Array<typeof file1> | null = null;
     await page.route(`**/api/sessions/${sessionA.id}`, async (route) => {
-      const response = await route.fetch();
+      const response = await route.fetch({ maxRetries: 2 });
       if (!batchedAttachments) return route.fulfill({ response });
       const body = (await response.json()) as {
         root: Record<string, unknown>;

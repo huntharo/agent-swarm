@@ -17,14 +17,15 @@
 
 import { extractScriptSignature } from "../../scripts-runtime/extract-signature";
 import { validateScriptImports } from "../../scripts-runtime/import-allowlist";
+import type { ScriptRecord } from "../../types";
 import { computeContentHash } from "../db";
-import { getScript, upsertScriptByName } from "../scripts/db";
+import { getScript, getScriptVersion, upsertScriptByName } from "../scripts/db";
 import { extractArgsJsonSchema } from "../scripts/extract-schema";
 import { typecheckScript } from "../scripts/typecheck";
 import type { Seeder, SeederRunOptions, SeedItem } from "../seed/types";
 import appSyncRunSrc from "./catalog/app-sync-run.ts" with { type: "text" };
 import bootTriageSrc from "./catalog/boot-triage.inline.ts" with { type: "text" };
-// @ts-expect-error Bun text imports synthesize a default string for this helper.
+// @ts-ignore Bun text imports synthesize a default string for this helper (bun check on TS 7.1 no longer errors here; tsc and TS 7.0 still do).
 import catalogReportSrc from "./catalog/catalog-report.inline.ts" with { type: "text" };
 import completeTaskSrc from "./catalog/complete-task.ts" with { type: "text" };
 import compoundInsightsSrc from "./catalog/compound-insights.inline.ts" with { type: "text" };
@@ -66,7 +67,7 @@ import slackThreadFlattenSrc from "./catalog/slack-thread-flatten.ts" with { typ
 import smartRecallSrc from "./catalog/smart-recall.ts" with { type: "text" };
 import stalledApprovalsScanSrc from "./catalog/stalled-approvals-scan.ts" with { type: "text" };
 import starHistoryRefreshSrc from "./catalog/star-history-refresh.ts" with { type: "text" };
-// @ts-expect-error Bun text imports synthesize a default string for this helper.
+// @ts-ignore Bun text imports synthesize a default string for this helper (bun check on TS 7.1 no longer errors here; tsc and TS 7.0 still do).
 import starHistoryRendererSrc from "./catalog/star-history-renderer.ts" with { type: "text" };
 import swarmOverviewSrc from "./catalog/swarm-overview.ts" with { type: "text" };
 import swarmUpdateCheckSrc from "./catalog/swarm-update-check.ts" with { type: "text" };
@@ -506,6 +507,83 @@ export const SEED_SCRIPTS: SeedScript[] = [
   },
 ];
 
+/**
+ * Explicit list of every seeded script whose source reads `agent_memory`.
+ * Granting `memory-store` or `memory-edit` to an extension is blocked while any
+ * listed script differs from this image's seeded version, because an edited or
+ * un-updated copy may lack the `extension:` owner exclusion filter.
+ */
+export const SEEDED_MEMORY_READER_SCRIPTS = [
+  "compound-insights",
+  "dreaming-apply",
+  "dreaming-gather",
+  "dreaming-heartbeat",
+  "dreaming-learn",
+  "dreaming-learnings",
+  "dreaming-memtax",
+  "dreaming-memtax-create",
+  "dreaming-rollback",
+  "dreaming-trim",
+  "dreaming-verify",
+  "memory-eval",
+] as const;
+
+const SEED_SCRIPT_CONTENT_HASHES = new Map<string, string>(
+  SEED_SCRIPTS.map((script) => [script.name, computeContentHash(script.source)]),
+);
+
+/**
+ * Return the sorted names of seeded `agent_memory` reader scripts whose live
+ * global copy differs from this image's seeded version.
+ *
+ * Mirrors the pristine check in `runSeeder` (`src/be/seed/runner.ts`):
+ * - absent upstream -> not installed, cannot run -> not flagged
+ * - live copy byte-identical to this image's catalog source -> in sync
+ *   (including after a manual restore before reboot) -> not flagged
+ * - any other live copy -> either user-modified (preserved by the seeder
+ *   because its live hash differs from `seed_state.seededHash` or has no
+ *   `seed_state`) or an un-updated older seed (for example when seeding is
+ *   disabled); fail closed on both.
+ */
+export async function modifiedSeededMemoryReaderScripts(): Promise<string[]> {
+  const modified: string[] = [];
+  for (const name of SEEDED_MEMORY_READER_SCRIPTS) {
+    const existing = await getScript({ name, scope: "global" });
+    if (!existing) continue;
+    const expectedHash = SEED_SCRIPT_CONTENT_HASHES.get(name);
+    if (
+      !expectedHash ||
+      existing.contentHash !== expectedHash ||
+      computeContentHash(existing.source) !== expectedHash
+    ) {
+      modified.push(name);
+    }
+  }
+  return modified.sort();
+}
+
+/** Marks each `script_versions` row that the seeder wrote. */
+const SEED_CHANGE_REASON = "Seeded from the built-in scripts catalog (src/be/seed-scripts)";
+
+/**
+ * The seed hash of a script covers its source only. This checks the rest of what
+ * `scriptsSeeder.apply` writes. The description and intent may be those of `seed`, or those of
+ * the version the seeder wrote with the live source: an edit of only these two adds no version,
+ * and the seeder keeps the old ones when only they change in the catalog.
+ */
+export async function scriptMetadataAsSeeded(
+  script: ScriptRecord,
+  seed: SeedScript,
+): Promise<boolean> {
+  if (script.fsMode !== "none" || script.isScratch || script.executor !== null) return false;
+  if (computeContentHash(script.source) !== script.contentHash) return false;
+  const written = await getScriptVersion({ scriptId: script.id, contentHash: script.contentHash });
+  const known = written?.changeReason === SEED_CHANGE_REASON ? [seed, written] : [seed];
+  return known.some(
+    ({ description, intent }) => script.description === description && script.intent === intent,
+  );
+}
+
 /** A catalog entry resolved into a generic {@link SeedItem}. */
 type ScriptSeedItem = SeedItem & { script: SeedScript };
 
@@ -562,7 +640,7 @@ export const scriptsSeeder: Seeder<ScriptSeedItem> = {
       agentId: null,
       isScratch: false,
       typeChecked: true,
-      changeReason: "Seeded from the built-in scripts catalog (src/be/seed-scripts)",
+      changeReason: SEED_CHANGE_REASON,
       embeddingMode: opts?.scriptEmbeddingMode ?? "sync",
     });
   },

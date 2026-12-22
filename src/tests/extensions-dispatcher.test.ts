@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { TASK_CONTENT_READ_OPERATION } from "@desplega/extensions/runtime-operations";
 import { context, SpanStatusCode, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -32,11 +33,12 @@ import {
   setExtensionLoopbackBaseUrl,
   stopExtensionRuntime,
 } from "../extensions/lifecycle";
-import { cleanExtensionTmpRoot, loadExtension } from "../extensions/loader";
+import { cleanExtensionTmpRoot, type LoadedExtension, loadExtension } from "../extensions/loader";
+import { replaceRuntimeGrants } from "../extensions/runtime-grants";
 import * as mcpBridge from "../http/mcp-bridge";
 import * as otel from "../otel";
 import { withSpan as realWithSpan } from "../otel-impl";
-import { loadBundleFixture } from "./fixtures/extensions/load";
+import { loadBundleFixture, markLegacyInstallation } from "./fixtures/extensions/load";
 
 const TEST_DB_PATH = "./test-extensions-dispatcher.sqlite";
 const exporter = new InMemorySpanExporter();
@@ -77,18 +79,53 @@ async function removeDbFiles(): Promise<void> {
   }
 }
 
-async function loadAndRegister(bundle: ExtensionInstallBody, priority = 100) {
+/**
+ * Install and register a bundle. `legacy` (the default here) is an installation from before
+ * migration 463, which acts through its `ext:` agent; `principal` acts as the extension itself.
+ */
+async function loadAndRegister(
+  bundle: ExtensionInstallBody,
+  priority = 100,
+  mode: "legacy" | "principal" = "legacy",
+) {
   const installed = await installExtension({ ...bundle, priority });
-  const record = await setExtensionState(installed.extension.id, {
-    agentId: await ensureExtensionAgent(installed.extension.name),
-  });
-  const loaded = await loadExtension({ record: record!, ...bundle });
+  let record = installed.extension;
+  if (mode === "legacy") {
+    await markLegacyInstallation(record.id);
+    record = (await setExtensionState(record.id, {
+      agentId: await ensureExtensionAgent(record.name),
+    }))!;
+  }
+  const loaded = await loadExtension({ record, ...bundle });
   registerLoaded(loaded);
   return loaded;
 }
 
-async function fixture(name: string, priority = 100) {
-  return await loadAndRegister(await loadBundleFixture(name), priority);
+/**
+ * Version 2 of `loaded` becomes the active, enabled version (as through another replica) and
+ * registers with a gate that blocks every task. Handlers of version 1 in flight keep running.
+ */
+async function activateBlockingV2(loaded: LoadedExtension): Promise<void> {
+  const record = await setExtensionState(loaded.record.id, {
+    activeVersion: 2,
+    enabled: true,
+    status: "enabled",
+  });
+  registerLoaded({
+    ...loaded,
+    record: record!,
+    handlers: [
+      {
+        event: "pre.task.create",
+        priority: 100,
+        handler: () => ({ action: "block", reason: "v2 gate" }) as never,
+      },
+    ],
+  });
+}
+
+async function fixture(name: string, priority = 100, mode: "legacy" | "principal" = "legacy") {
+  return await loadAndRegister(await loadBundleFixture(name), priority, mode);
 }
 
 function taskPayload(description = "start") {
@@ -458,6 +495,256 @@ describe("extension dispatcher", () => {
         expect(listRegistered()).toHaveLength(1);
       });
     });
+
+    test("principal mode: calls carry the installation's extension credential, not an agent or the key", async () => {
+      const requests: Request[] = [];
+      await withLoopback(
+        (request) => {
+          requests.push(request);
+          return Response.json({ success: true, rows: [] });
+        },
+        async () => {
+          const loaded = await fixture("minimal", 100, "principal");
+          loaded.handlers[0]!.handler = async (_event, ctx) => {
+            await ctx.swarm.db_query({ sql: "SELECT 1" });
+            await ctx.swarm.db_query({ sql: "SELECT 2" });
+          };
+          await dispatchPre("pre.task.create", taskPayload());
+          await dispatchPre("pre.task.create", taskPayload());
+          expect(requests).toHaveLength(4);
+          const bearers = requests.map((request) => request.headers.get("Authorization"));
+          expect(bearers.every((bearer) => bearer?.startsWith("Bearer aseext_"))).toBe(true);
+          // Every call goes to the MCP bridge, the only route that takes the credential.
+          expect(requests.every((request) => request.url.endsWith("/api/mcp-bridge"))).toBe(true);
+          // One credential while the installation stays registered.
+          expect(new Set(bearers).size).toBe(1);
+          expect(requests.some((request) => request.headers.has("X-Agent-ID"))).toBe(false);
+          expect(requests.some((request) => request.headers.has("X-Extension-Token"))).toBe(false);
+          const { extensionCredentialBinding } = await import("../extensions/principal");
+          const token = bearers[0]!.slice("Bearer ".length);
+          expect(await extensionCredentialBinding(token)).toMatchObject({
+            extensionId: loaded.record.id,
+            version: 1,
+          });
+          expect(isExtensionAgentId(loaded.record.agentId)).toBe(false);
+          // Unregistering releases it (in the background): it names no extension any more.
+          unregister(loaded.record.id);
+          const deadline = Date.now() + 2_000;
+          while ((await extensionCredentialBinding(token)) && Date.now() < deadline) {
+            await Bun.sleep(10);
+          }
+          expect(await extensionCredentialBinding(token)).toBeNull();
+        },
+      );
+    });
+
+    test("principal mode: a modify after a denial is kept and never counts", async () => {
+      await withLoopback(forbidden, async () => {
+        const loaded = await fixture("minimal", 100, "principal");
+        loaded.handlers[0]!.handler = async (_event, ctx) => {
+          // A redaction gate that cannot check still redacts.
+          await ctx.swarm.db_query({ sql: "SELECT 1" });
+          return { action: "modify", data: { description: "redacted" } } as never;
+        };
+        for (let attempt = 0; attempt < 7; attempt++) {
+          expect(await dispatchPre("pre.task.create", taskPayload())).toMatchObject({
+            action: "modify",
+            data: { description: "redacted" },
+          });
+        }
+        expect(await getExtensionById(loaded.record.id)).toMatchObject({
+          status: "disabled",
+          consecutiveFailures: 0,
+        });
+        expect(listRegistered()).toHaveLength(1);
+        expect((await listExtensionRuns(loaded.record.id)).slice(0, 2)).toMatchObject([
+          { action: "modify" },
+          { action: "error", message: denial('operation "db-query"') },
+        ]);
+      });
+    });
+
+    test("legacy mode: a pre handler that throws after a denial still counts, as before", async () => {
+      await withLoopback(forbidden, async () => {
+        const loaded = await fixture("minimal");
+        loaded.handlers[0]!.handler = async (_event, ctx) => {
+          const result = await ctx.swarm.db_query({ sql: "SELECT 1" });
+          if (!result.success) throw new Error("cannot check");
+        };
+        await dispatchPre("pre.task.create", taskPayload());
+        expect(await getExtensionById(loaded.record.id)).toMatchObject({ consecutiveFailures: 1 });
+      });
+    });
+
+    test("principal mode: a pre handler that times out after a denial still counts", async () => {
+      process.env.EXTENSION_HANDLER_TIMEOUT_MS = "300";
+      await withLoopback(forbidden, async () => {
+        const loaded = await fixture("minimal", 100, "principal");
+        loaded.handlers[0]!.handler = async (_event, ctx) => {
+          await ctx.swarm.db_query({ sql: "SELECT 1" });
+          // A gate that hangs: it ends only when the timeout aborts it.
+          await new Promise((resolve) => ctx.signal.addEventListener("abort", resolve));
+        };
+        expect(await dispatchPre("pre.task.create", taskPayload())).toEqual({ action: "continue" });
+        expect(await getExtensionById(loaded.record.id)).toMatchObject({ consecutiveFailures: 1 });
+        const [timeout] = await listExtensionRuns(loaded.record.id);
+        expect(timeout).toMatchObject({ action: "timeout" });
+        expect(timeout?.message).not.toContain("counts toward no auto-disable");
+      });
+    });
+
+    test("principal mode: timeouts of a stale version after a denial count nothing", async () => {
+      process.env.EXTENSION_HANDLER_TIMEOUT_MS = "1000";
+      await withLoopback(forbidden, async () => {
+        const loaded = await fixture("minimal", 100, "principal");
+        const allDenied = Promise.withResolvers<void>();
+        let denied = 0;
+        loaded.handlers[0]!.handler = async (_event, ctx) => {
+          await ctx.swarm.db_query({ sql: "SELECT 1" });
+          if (++denied === 5) allDenied.resolve();
+          await new Promise<void>((resolve) =>
+            ctx.signal.addEventListener("abort", () => resolve()),
+          );
+        };
+        const stale = Array.from({ length: 5 }, () =>
+          dispatchPre("pre.task.create", taskPayload()),
+        );
+        await allDenied.promise;
+        await activateBlockingV2(loaded);
+        await Promise.all(stale);
+        expect(await getExtensionById(loaded.record.id)).toMatchObject({
+          enabled: true,
+          activeVersion: 2,
+          consecutiveFailures: 0,
+        });
+        expect(await dispatchPre("pre.task.create", taskPayload())).toMatchObject({
+          action: "block",
+          reason: "v2 gate",
+        });
+        const timeouts = (await listExtensionRuns(loaded.record.id)).filter(
+          (row) => row.action === "timeout",
+        );
+        expect(timeouts.map((row) => row.version)).toEqual([1, 1, 1, 1, 1]);
+      });
+    });
+  });
+
+  describe("principal mode ctx.state", () => {
+    async function enabledPrincipal() {
+      const loaded = await fixture("minimal", 100, "principal");
+      loaded.record = (await setExtensionState(loaded.record.id, { enabled: true }))!;
+      return loaded;
+    }
+
+    test("a disable applies to the next call, also after an earlier call passed", async () => {
+      const loaded = await enabledPrincipal();
+      const refusals: unknown[] = [];
+      loaded.handlers[0]!.handler = async (_event, ctx) => {
+        try {
+          await ctx.state.incr("count");
+        } catch (error) {
+          refusals.push(error);
+        }
+      };
+      await dispatchPre("pre.task.create", taskPayload());
+      // Disabled through another replica: this one still has the installation registered.
+      await setExtensionState(loaded.record.id, { enabled: false });
+      await dispatchPre("pre.task.create", taskPayload());
+      expect(refusals).toHaveLength(1);
+      expect(refusals[0]).toBeInstanceOf(ExtensionAbortedError);
+      const state = await getKv(`extension:${loaded.record.id}`, "ext:minimal:count");
+      expect(state?.value).toBe(1);
+    });
+
+    test("a stale binding aborts the call and records no denial", async () => {
+      const loaded = await enabledPrincipal();
+      // Disabled in the database, still registered: the moment before the dispatcher unregisters.
+      await setExtensionState(loaded.record.id, { enabled: false });
+      let refusal: unknown;
+      loaded.handlers[0]!.handler = async (_event, ctx) => {
+        try {
+          await ctx.state.set("k", 1);
+        } catch (error) {
+          refusal = error;
+        }
+      };
+      expect(await dispatchPre("pre.task.create", taskPayload())).toEqual({ action: "continue" });
+      expect(refusal).toBeInstanceOf(ExtensionAbortedError);
+      expect(await getExtensionById(loaded.record.id)).toMatchObject({ consecutiveFailures: 0 });
+      expect(await listExtensionRuns(loaded.record.id)).toMatchObject([{ action: "continue" }]);
+    });
+
+    test("an uncaught abort after a version change is a cancellation: it counts nothing", async () => {
+      const loaded = await enabledPrincipal();
+      const resume = Promise.withResolvers<void>();
+      const allPaused = Promise.withResolvers<void>();
+      let paused = 0;
+      loaded.handlers[0]!.handler = async (_event, ctx) => {
+        if (++paused === 5) allPaused.resolve();
+        await resume.promise;
+        await ctx.state.incr("count");
+      };
+      const dispatched = Array.from({ length: 5 }, () =>
+        dispatchPre("pre.task.create", taskPayload()),
+      );
+      await allPaused.promise;
+      // Version 2 becomes active (through another replica) while five version 1 handlers wait
+      // before their first state call. Then one more event reaches the stale version 1.
+      await setExtensionState(loaded.record.id, { activeVersion: 2 });
+      resume.resolve();
+      dispatched.push(dispatchPre("pre.task.create", taskPayload()));
+      expect(await Promise.all(dispatched)).toEqual(Array(6).fill({ action: "continue" }));
+      expect(await getExtensionById(loaded.record.id)).toMatchObject({
+        enabled: true,
+        activeVersion: 2,
+        consecutiveFailures: 0,
+      });
+      // The loaded record stays version 1, so the reload poll still sees that version 2 is new.
+      expect(loaded.record).toMatchObject({ activeVersion: 1, consecutiveFailures: 0 });
+      expect(listRegistered()).toHaveLength(1);
+      const rows = await listExtensionRuns(loaded.record.id);
+      expect(rows).toHaveLength(6);
+      for (const row of rows) {
+        expect(row).toMatchObject({ action: "error", version: 1 });
+        expect(row.message).toEndWith("No failure is counted.");
+      }
+    });
+
+    test("a stale version's wrapped abort counts nothing: version 2 keeps blocking", async () => {
+      const loaded = await enabledPrincipal();
+      const resume = Promise.withResolvers<void>();
+      const allPaused = Promise.withResolvers<void>();
+      let paused = 0;
+      loaded.handlers[0]!.handler = async (_event, ctx) => {
+        if (++paused === 5) allPaused.resolve();
+        await resume.promise;
+        try {
+          await ctx.state.incr("count");
+        } catch (error) {
+          throw new Error(`state failed: ${String(error)}`);
+        }
+      };
+      const stale = Array.from({ length: 5 }, () => dispatchPre("pre.task.create", taskPayload()));
+      await allPaused.promise;
+      await activateBlockingV2(loaded);
+      resume.resolve();
+      await Promise.all(stale);
+      expect(await getExtensionById(loaded.record.id)).toMatchObject({
+        enabled: true,
+        activeVersion: 2,
+        consecutiveFailures: 0,
+      });
+      expect(loaded.record.activeVersion).toBe(1);
+      expect(await dispatchPre("pre.task.create", taskPayload())).toMatchObject({
+        action: "block",
+        reason: "v2 gate",
+      });
+      const failures = (await listExtensionRuns(loaded.record.id)).filter(
+        (row) => row.action === "error",
+      );
+      expect(failures).toHaveLength(5);
+      expect(failures.every((row) => row.version === 1)).toBe(true);
+    });
   });
 
   test("post dispatch skips its creator and runs the other extension", async () => {
@@ -536,5 +823,152 @@ describe("extension dispatcher", () => {
         skipExtensionId: loaded.record.id,
       }),
     ).toEqual({ action: "continue" });
+  });
+
+  test("reduces task hook payloads for principal extensions without task-content-read and honors live grant changes", async () => {
+    const base = await loadBundleFixture("minimal");
+    const principal = await loadAndRegister(
+      { ...base, manifest: { ...base.manifest, name: "minimal-principal" } },
+      10,
+      "principal",
+    );
+    const legacy = await loadAndRegister(
+      { ...base, manifest: { ...base.manifest, name: "minimal-legacy" } },
+      20,
+      "legacy",
+    );
+    const seenPrincipal: Record<string, unknown> = {};
+    const seenLegacy: Record<string, unknown> = {};
+
+    for (const [target, store] of [
+      [principal, seenPrincipal],
+      [legacy, seenLegacy],
+    ] as const) {
+      target.handlers = [
+        {
+          event: "post.task.completed",
+          priority: 100,
+          handler: (ev) => {
+            store.completed = ev;
+          },
+        },
+        {
+          event: "pre.task.followUp",
+          priority: 100,
+          handler: (ev) => {
+            store.followUp = ev;
+          },
+        },
+        {
+          event: "pre.task.create",
+          priority: 100,
+          handler: (ev) => {
+            store.create = ev;
+          },
+        },
+      ];
+    }
+
+    const richTask = {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      key: "users/u1/k",
+      agentId: "worker-1",
+      creatorAgentId: "lead-1",
+      task: "Secret task instructions",
+      title: "Secret title",
+      status: "completed" as const,
+      source: "api" as const,
+      tags: ["ops"],
+      priority: 50,
+      dependsOn: [],
+      onDependencyFailed: "cascade" as const,
+      createdAt: "2026-12-21T10:00:00.000Z",
+      lastUpdatedAt: "2026-12-21T10:05:00.000Z",
+      finishedAt: "2026-12-21T10:05:00.000Z",
+      output: "Secret task output",
+      requestedByUserId: "user-1",
+      metadata: { private: true },
+      slackReplySent: false,
+      wasPaused: false,
+    };
+
+    // Without task-content-read: principal gets reduced task; legacy gets full task; pre.task.create stays full.
+    await dispatchPost("post.task.completed", { task: richTask, output: "Secret task output" });
+    await dispatchPre("pre.task.followUp", {
+      completedTask: richTask,
+      status: "completed",
+      output: "Secret task output",
+      workerAgentId: "worker-1",
+      leadAgentId: "lead-1",
+      summary: "Secret summary",
+    });
+    await dispatchPre("pre.task.create", taskPayload("Visible create prompt"));
+
+    const pCompleted = seenPrincipal.completed as {
+      task: Record<string, unknown>;
+      output?: string;
+    };
+    expect(pCompleted.task.id).toBe(richTask.id);
+    expect(pCompleted.task.tags).toEqual(["ops"]);
+    expect("task" in pCompleted.task).toBe(false);
+    expect("title" in pCompleted.task).toBe(false);
+    expect("requestedByUserId" in pCompleted.task).toBe(false);
+    expect("metadata" in pCompleted.task).toBe(false);
+    expect("output" in pCompleted).toBe(false);
+
+    const pFollowUp = seenPrincipal.followUp as {
+      completedTask: Record<string, unknown>;
+      summary?: string;
+      output?: string;
+    };
+    expect(pFollowUp.completedTask.id).toBe(richTask.id);
+    expect("task" in pFollowUp.completedTask).toBe(false);
+    expect("summary" in pFollowUp).toBe(false);
+    expect("output" in pFollowUp).toBe(false);
+
+    // pre.task.create stays exempt and delivers the description even without task-content-read.
+    expect((seenPrincipal.create as { description: string }).description).toBe(
+      "Visible create prompt",
+    );
+
+    // Legacy receives full content unchanged.
+    const lCompleted = seenLegacy.completed as { task: Record<string, unknown>; output?: string };
+    expect(lCompleted.task.task).toBe("Secret task instructions");
+    expect(lCompleted.output).toBe("Secret task output");
+    expect((seenLegacy.followUp as { summary?: string }).summary).toBe("Secret summary");
+
+    // Principal run log subject does not leak the task text when ungranted.
+    const runsWithoutGrant = await listExtensionRuns(principal.record.id);
+    const completedRun = runsWithoutGrant.find((r) => r.event === "post.task.completed");
+    expect(completedRun?.subject).toBe(`task ${richTask.id}: `);
+    expect(completedRun?.subject).not.toContain("Secret task instructions");
+
+    // Grant task-content-read: next event immediately receives full content.
+    await replaceRuntimeGrants({
+      extensionId: principal.record.id,
+      version: 1,
+      contentHash: principal.record.contentHash,
+      operations: [TASK_CONTENT_READ_OPERATION],
+      actor: "admin-1",
+    });
+    await dispatchPost("post.task.completed", { task: richTask, output: "Secret task output" });
+    expect(
+      (seenPrincipal.completed as { task: { task?: string }; output?: string }).task.task,
+    ).toBe("Secret task instructions");
+    expect((seenPrincipal.completed as { output?: string }).output).toBe("Secret task output");
+
+    // Revoke task-content-read: next event immediately returns to reduced shape.
+    await replaceRuntimeGrants({
+      extensionId: principal.record.id,
+      version: 1,
+      contentHash: principal.record.contentHash,
+      operations: [],
+      actor: "admin-1",
+    });
+    await dispatchPost("post.task.completed", { task: richTask, output: "Secret task output" });
+    expect("task" in (seenPrincipal.completed as { task: Record<string, unknown> }).task).toBe(
+      false,
+    );
+    expect("output" in (seenPrincipal.completed as Record<string, unknown>)).toBe(false);
   });
 });

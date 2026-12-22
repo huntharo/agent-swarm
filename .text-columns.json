@@ -243,6 +243,32 @@
       "exempt": "identifier"
     }
   },
+  "agent_profiles": {
+    "id": {
+      "exempt": "identifier"
+    },
+    "name": {
+      "pending": "unassigned: no batch yet scrubs this writer"
+    },
+    "description": {
+      "pending": "unassigned: no batch yet scrubs this writer"
+    },
+    "payload": {
+      "pending": "unassigned: no batch yet scrubs this writer"
+    },
+    "createdAt": {
+      "exempt": "timestamp"
+    },
+    "updatedAt": {
+      "exempt": "timestamp"
+    },
+    "created_by": {
+      "exempt": "identifier"
+    },
+    "updated_by": {
+      "exempt": "identifier"
+    }
+  },
   "agent_skills": {
     "id": {
       "exempt": "identifier"
@@ -611,6 +637,9 @@
     },
     "runtime_provision_retry_at": {
       "exempt": "timestamp"
+    },
+    "sourceAgentProfileId": {
+      "exempt": "identifier"
     }
   },
   "api_key_status": {
@@ -657,6 +686,9 @@
     "providerAccount": "scrubbed",
     "spendCap": {
       "exempt": "enum or fixed-format value"
+    },
+    "expiresAt": {
+      "exempt": "timestamp"
     },
     "rateLimitWindows": {
       "pending": "unassigned: no batch yet scrubs this writer"
@@ -732,6 +764,9 @@
       "exempt": "identifier"
     },
     "sourceTaskId": {
+      "exempt": "identifier"
+    },
+    "createdByAgentId": {
       "exempt": "identifier"
     },
     "status": {
@@ -1184,6 +1219,9 @@
     "seededHash": {
       "exempt": "hash or digest"
     },
+    "state": {
+      "exempt": "enum or fixed-format value"
+    },
     "created_by": {
       "exempt": "identifier"
     },
@@ -1235,6 +1273,35 @@
     },
     "updated_by": {
       "exempt": "identifier"
+    },
+    "createdAt": {
+      "exempt": "timestamp"
+    }
+  },
+  "extension_run_credentials": {
+    "id": {
+      "exempt": "identifier"
+    },
+    "tokenHash": {
+      "exempt": "hash or digest"
+    },
+    "extensionId": {
+      "exempt": "identifier"
+    },
+    "contentHash": {
+      "exempt": "hash or digest"
+    },
+    "sourceStepId": {
+      "exempt": "identifier"
+    },
+    "sourceScriptRunId": {
+      "exempt": "identifier"
+    },
+    "objectChain": {
+      "exempt": "JSON array of origin chain entries written by the API from the workflow run; re-entry checks compare it byte-exact"
+    },
+    "expiresAt": {
+      "exempt": "timestamp"
     },
     "createdAt": {
       "exempt": "timestamp"
@@ -1296,6 +1363,9 @@
     },
     "updated_by": {
       "exempt": "identifier"
+    },
+    "identityMode": {
+      "exempt": "enum or fixed-format value"
     }
   },
   "extensions": {
@@ -1331,6 +1401,12 @@
     },
     "createdByAgentId": {
       "exempt": "identifier"
+    },
+    "identityMode": {
+      "exempt": "enum or fixed-format value"
+    },
+    "source": {
+      "exempt": "enum or fixed-format value"
     },
     "created_by": {
       "exempt": "identifier"

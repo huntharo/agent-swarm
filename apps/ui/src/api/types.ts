@@ -675,6 +675,7 @@ export const PROVIDER_NAMES = [
   "grok",
   "fx",
   "antigravity",
+  "vibe",
 ] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 export function isProviderName(value: string | null | undefined): value is ProviderName {
@@ -1478,6 +1479,16 @@ export interface SessionDetailResponse {
   lastActivityAt?: string;
   /** Active shares for owners, batched on `GET /api/sessions/:rootTaskId`. */
   shares?: SessionShares;
+  /** `view=core`: the tasks carry no extras yet (`SessionExtrasResponse`). Older servers ignore the view. */
+  extrasOmitted?: true;
+}
+
+/** `GET /api/sessions/:rootTaskId/extras`: what `view=core` leaves out, by task id. */
+export interface SessionExtrasResponse {
+  tasks: Record<
+    string,
+    Required<Pick<AgentTask, "citations" | "uiSpec" | "attachments" | "steeringMessages">>
+  >;
 }
 
 /** What the caller may do in a session: `owner` and `write` can post, `read` can only view. */
@@ -1863,6 +1874,8 @@ export type AutomationIntegrationId =
   | "agentfs";
 
 export interface ScheduledTask {
+  /** The extension that owns it. Absent when no extension owns it, or on an older API. */
+  managedBy?: ManagedBy;
   id: string;
   key: string;
   name: string;
@@ -2056,6 +2069,8 @@ export interface CooldownConfig {
 }
 
 export interface Workflow {
+  /** The extension that owns it. Absent when no extension owns it, or on an older API. */
+  managedBy?: ManagedBy;
   id: string;
   key: string;
   name: string;
@@ -2276,6 +2291,8 @@ export type ScriptFsMode = "none" | "workspace-rw";
 
 /** Lean projection served by `GET /api/scripts` — omits `source` and raw JSON blobs. */
 export interface ScriptListItem {
+  /** The extension that owns it. Absent when no extension owns it, or on an older API. */
+  managedBy?: ManagedBy;
   id: string;
   name: string;
   scope: ScriptScope;
@@ -2343,6 +2360,44 @@ export interface ScriptsResponse {
 
 // Extensions (`extensions` table — mirrors Extension/ExtensionVersion/ExtensionRun in src/types.ts)
 
+/** The asset kinds an extension manages. Mirrors `ExtensionAssetKindSchema` in src/types.ts. */
+export type ExtensionAssetKind = "script" | "schedule" | "workflow" | "skill" | "app";
+
+/**
+ * The extension that owns an asset. Mirrors `ManagedBySchema` in src/types.ts.
+ * `managed`: the extension owns the package fields and upgrades update them.
+ * `replaced`: the asset was detached, edited or renamed. It is the user's, and
+ * upgrades skip it.
+ */
+export interface ManagedBy {
+  extensionId: string;
+  extensionName: string;
+  state: "managed" | "replaced";
+}
+
+/**
+ * The kinds in an extension's asset list. An agent profile has no page and no edit form of its
+ * own here, so it is not an `ExtensionAssetKind`.
+ */
+export type ExtensionLiveAssetKind = ExtensionAssetKind | "agent-profile";
+
+/** One live asset of an extension, from `GET /api/extensions/{id}`. */
+export interface ExtensionLiveAsset {
+  kind: ExtensionLiveAssetKind;
+  id: string;
+  name: string;
+  state: "managed" | "replaced";
+}
+
+/** `POST /api/assets/{kind}/{id}/detach`. `detached` is false when it was detached already. */
+export interface AssetDetachResult {
+  kind: ExtensionAssetKind;
+  id: string;
+  name: string;
+  detached: boolean;
+  managedBy: ManagedBy;
+}
+
 export type ExtensionRuntime = "api" | "worker";
 
 export type ExtensionStatus = "disabled" | "enabled" | "error" | "auto-disabled";
@@ -2378,7 +2433,8 @@ export interface ExtensionManifest {
   version: string;
   runtime: ExtensionRuntime;
   assets: {
-    hooks: string;
+    /** Absent when the bundle ships only assets. */
+    hooks?: string;
     scripts?: ExtensionScriptAsset[];
     schedules?: ExtensionScheduleAsset[];
     /** Each skill ships as a directory holding SKILL.md and optional files/. */
@@ -2405,6 +2461,56 @@ export interface ExtensionCatalogItem {
   installed: { id: string; version: number; enabled: boolean } | null;
 }
 
+/** The listing of a registry extension: the fields of `ResolvedExtensionListing` that the UI reads. */
+export interface ExtensionRegistryListing {
+  title: string;
+  category?: string;
+  tags?: string[];
+  highlights?: string[];
+  enableWarning?: string;
+  publisher: string;
+  /** The registry vouches for the publisher. */
+  verified: boolean;
+  /** `kind` is an open string: `secret`, `integration` or `subscription` today. */
+  needs: { kind: string; label: string; note?: string; integration?: string; keys?: string[] }[];
+  settings?: {
+    key: string;
+    hint: string;
+    type: "text" | "number" | "boolean";
+    required?: boolean;
+    placeholder?: string;
+    default?: string | number | boolean;
+    advanced?: boolean;
+  }[];
+  hooks?: { event: string; summary?: string }[];
+  events: string[];
+  /** Empty also when the registry could not read the operations from the code. */
+  operations: string[];
+  /** `kind` is an open string: `hooks`, `script`, `agent-profile` and so on. */
+  assets: { kind: string; name: string; description: string }[];
+  contentHash: string;
+}
+
+/** Row served by `GET /api/extensions/registry`: an extension of the remote registry. */
+export interface ExtensionRegistryItem {
+  name: string;
+  description: string;
+  version: string;
+  listing: ExtensionRegistryListing;
+}
+
+/** `GET /api/extensions/registry`. It answers 200 also when the registry is down or off. */
+export interface ExtensionRegistryList {
+  status: "ok" | "unavailable" | "disabled";
+  message: string | null;
+  extensions: ExtensionRegistryItem[];
+}
+
+/** `GET /api/extensions/registry/{name}`. */
+export interface ExtensionRegistryDetail extends ExtensionRegistryItem {
+  readme: string | null;
+}
+
 export interface Extension {
   id: string;
   name: string;
@@ -2425,7 +2531,22 @@ export interface Extension {
   createdByAgentId: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * `principal`: it runs as the extension itself, with the runtime grants of
+   * its active version. `legacy`: it acts through its `ext:<name>` agent.
+   * Absent on an older API.
+   */
+  identityMode?: ExtensionIdentityMode;
+  /**
+   * Where the installation came from: `catalog`, `inline`, `builtin`, `registry`
+   * (the remote extension registry), or `legacy` (installed before migration 467).
+   * Absent on an older API.
+   */
+  source?: ExtensionSource;
 }
+
+export type ExtensionIdentityMode = "legacy" | "principal";
+export type ExtensionSource = "legacy" | "builtin" | "catalog" | "inline" | "registry";
 
 /** Row served by `GET /api/extensions/{id}/versions`. */
 export interface ExtensionVersion {
@@ -2438,6 +2559,46 @@ export interface ExtensionVersion {
   changedByAgentId: string | null;
   changedAt: string;
   changeReason: string | null;
+  /** How the installation runs once this version is active. Absent on an older API. */
+  identityMode?: ExtensionIdentityMode;
+}
+
+/** What one stored version's code uses and is granted (`ExtensionVersionRuntimeOperations`). */
+export interface ExtensionVersionRuntimeOperations {
+  version: number;
+  contentHash: string;
+  /** Grantable operations that the code names (a scan of its source). */
+  used: string[];
+  /** Operations granted to this version and content hash. */
+  granted: string[];
+  /** Used operations without a grant. */
+  ungranted: string[];
+  /** Operations the code names that no grant allows. */
+  unsupported: string[];
+  /** Calls that the scan cannot match to a grant, in words. Absent on an older API. */
+  unmapped?: string[];
+}
+
+/** `GET`/`PUT /api/extensions/{id}/runtime-grants`. */
+export interface ExtensionRuntimeGrants {
+  extensionId: string;
+  activeVersion: number;
+  activeContentHash: string | null;
+  operations: string[];
+  grantedBy: string | null;
+  grantedAt: string | null;
+  staged?: { version: number; contentHash: string; operations: string[] } | null;
+}
+
+/**
+ * `PATCH /api/extensions/{id}/runtime-grants` body: operations to add to and remove from the
+ * grants of one stored version. A grant that it does not name stays as it is.
+ */
+export interface ExtensionRuntimeGrantsChange {
+  version: number;
+  contentHash: string;
+  add?: string[];
+  remove?: string[];
 }
 
 export type ExtensionRunAction =
@@ -2467,19 +2628,29 @@ export interface ExtensionBundle {
   extension: Extension;
   manifest: ExtensionManifest;
   files: Record<string, string>;
+  /** The live assets it tracks. Absent on an older API. */
+  assets?: ExtensionLiveAsset[];
+  /** What the active and a staged version use and are granted. Absent on an older API. */
+  runtimeOperations?: {
+    active: ExtensionVersionRuntimeOperations | null;
+    staged: ExtensionVersionRuntimeOperations | null;
+  };
 }
 
+/** What to install: a catalog name, or the registry content that the admin saw. */
+export type ExtensionInstallSource =
+  | { template: string; registry?: undefined }
+  | { registry: { name: string; version: string; contentHash: string }; template?: undefined };
+
 /**
- * `POST /api/extensions/install` body as the dashboard sends it: a catalog template.
+ * `POST /api/extensions/install` body as the dashboard sends it.
  * The API also takes an inline `manifest` + `files` bundle when
  * `EXTENSION_ALLOW_INLINE_INSTALL` is on; the dashboard does not send one.
  */
-export interface ExtensionInstallInput {
-  /** Catalog name from `GET /api/extensions/catalog`. */
-  template: string;
+export type ExtensionInstallInput = ExtensionInstallSource & {
   priority?: number;
   config?: Record<string, unknown>;
-}
+};
 
 /** Global assets the install reconciled, by name. */
 export interface ExtensionInstallAssets {
@@ -2494,6 +2665,32 @@ export interface ExtensionInstallResult {
   /** True when the template matched the stored content, so no new version was staged. */
   contentDeduped: boolean;
   assets?: ExtensionInstallAssets;
+  /** What the newest stored version uses and is granted. Absent on an older API. */
+  runtimeOperations?: ExtensionVersionRuntimeOperations | null;
+  /**
+   * The operations that this install granted, sorted. Install is consent: a caller who may
+   * grant, or catalog content of this image, grants what the code uses. Absent on an older API.
+   */
+  autoGranted?: string[];
+  /** The operations that the upgrade kept without new consent, sorted. Absent on an older API. */
+  carriedGrants?: string[];
+  /** The operations that keep the installed version staged. Absent on an older API. */
+  waitingOperations?: string[];
+  /** Why the install did not add or keep grants that it could otherwise, or null. */
+  autoGrantSkipped?: string | null;
+}
+
+/** `POST /api/extensions/{id}/activate-version` response. */
+export interface ExtensionActivateResult {
+  extension: Extension;
+  /** What the activated version uses and is granted. Absent on an older API. */
+  runtimeOperations?: ExtensionVersionRuntimeOperations | null;
+  /** The operations that this activation granted, sorted. Absent on an older API. */
+  autoGranted?: string[];
+  /** The operations that the upgrade kept without new consent, sorted. Absent on an older API. */
+  carriedGrants?: string[];
+  /** Why the activation did not add or keep grants that it could otherwise, or null. */
+  autoGrantSkipped?: string | null;
 }
 
 /** `DELETE /api/extensions/{id}` response. */
@@ -3130,6 +3327,8 @@ export type SkillType = "remote" | "personal";
 export type SkillScope = "global" | "swarm" | "agent";
 
 export interface Skill {
+  /** The extension that owns it. Absent when no extension owns it, or on an older API. */
+  managedBy?: ManagedBy;
   id: string;
   name: string;
   description: string;
@@ -4617,6 +4816,8 @@ export interface AppListItem {
 
 export interface AppDetail extends AppListItem {
   definition: AppDefinition;
+  /** Set when an extension installed the app. Set on the detail, not on the list. */
+  managedBy?: ManagedBy;
 }
 
 /** A row from `app/<appId>/<model>/row/<rowId>`. */
@@ -4837,6 +5038,8 @@ export interface PoolKey {
   rateLimitedUntil: string | null;
   /** Set with `spend_capped`. Absent on an older API. */
   spendCap?: SpendCap | null;
+  /** When the provider stops accepting the key. Absent on an older API. */
+  expiresAt?: string | null;
 }
 
 export interface PoolKeysResponse {
@@ -4899,6 +5102,21 @@ export interface AntigravityAuthCompleteResponse {
   slot?: number;
   email?: string | null;
   error?: string;
+}
+
+// ─── Grok Build browser sign-in (`/api/grok-build/auth`) ────────────────────
+
+export interface GrokBuildAuthStartResponse {
+  flowId: string;
+  authorizationUrl: string;
+  expiresAt: string;
+}
+
+export interface GrokBuildAuthStatusResponse {
+  status: "pending" | "complete" | "failed" | "expired" | "cancelled";
+  email: string | null;
+  keyExpiresAt: string | null;
+  error: string | null;
 }
 
 export type AntigravityAccountStatus = "ok" | "needs_login" | "unchecked";

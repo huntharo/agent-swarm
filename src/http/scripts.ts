@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { claimsExtensionActor } from "@desplega/extensions/runtime-operations";
 import { z } from "zod";
 import { getScriptAppTypes } from "../apps/script-types";
 import { resolveHttpAuditUserId } from "../be/audit-user";
 import { getAgentHeader, getScriptRun, recordInlineScriptRun, upsertKv } from "../be/db";
 import { createEvent } from "../be/events";
+import { oneWithManagedBy, withManagedBy } from "../be/extensions/ownership";
 import {
   assertCanManageScriptApi,
   assertCanWriteScript,
@@ -55,6 +57,7 @@ import { extractScriptSignature, type ScriptSignature } from "../scripts-runtime
 import type { RunScriptOutput } from "../scripts-runtime/loader";
 import { checkQuickJSCompat, quickJSCompatWarnings } from "../scripts-runtime/quickjs-compat";
 import {
+  ManagedBySchema,
   ScriptApiAuthModeSchema,
   ScriptApiRecordSchema,
   type ScriptApiWithSecret,
@@ -72,7 +75,7 @@ import { authUser, getCurrentRunProvenance, getRequestAuth } from "../utils/requ
 import { scrubObjectWithSweep, scrubSecrets } from "../utils/secret-scrubber";
 import { refuseAgentTokenWithout, requestPrincipal } from "./request-principal";
 import { route, runtimeInstanceHeader } from "./route-def";
-import { json, jsonError, respondResourceError } from "./utils";
+import { json, jsonError, MANAGED_ASSET_CONFLICT, respondResourceError } from "./utils";
 
 const scriptNameSchema = z.string().min(1).max(200);
 
@@ -193,6 +196,7 @@ const scriptListItemSchema = ScriptRecordSchema.omit({
 }).extend({
   /** `durable` for a DurableObject class script, else `function`. */
   kind: z.enum(["function", "durable"]),
+  managedBy: ManagedBySchema.optional(),
 });
 
 /**
@@ -206,6 +210,7 @@ const scriptDetailSchema = ScriptRecordSchema.omit({ argsJsonSchema: true }).ext
   signature: scriptSignatureSchema,
   argsJsonSchema: argsJsonSchemaValueSchema,
   ...rowAuditColumnsShape,
+  managedBy: ManagedBySchema.optional(),
 });
 
 /** Mirrors `ScriptApiWithSecret` — a `ScriptApiRecord` plus the plaintext token. */
@@ -310,6 +315,7 @@ const upsertRoute = route({
     },
     400: { description: "Validation or typecheck failure" },
     403: { description: "Global write requires lead agent" },
+    409: { description: MANAGED_ASSET_CONFLICT },
   },
   rbac: { permission: "script.global.write" },
 });
@@ -371,7 +377,7 @@ const deleteRoute = route({
     200: { description: "Delete result", schema: z.object({ deleted: z.boolean() }) },
     400: { description: "Validation error" },
     403: { description: "Global delete requires lead agent" },
-    409: { description: "Script is referenced by an app definition" },
+    409: { description: `Script is referenced by an app definition. ${MANAGED_ASSET_CONFLICT}` },
   },
   rbac: { permission: "script.global.delete" },
 });
@@ -1144,10 +1150,13 @@ export async function handleScripts(
     const parsed = await listScriptsRoute.parse(req, res, pathSegments, queryParams);
     if (!parsed) return true;
     const scripts: ScriptListItem[] = (
-      await listScripts({
-        scope: parsed.query.scope,
-        includeScratch: parsed.query.includeScratch === "true",
-      })
+      await withManagedBy(
+        "script",
+        await listScripts({
+          scope: parsed.query.scope,
+          includeScratch: parsed.query.includeScratch === "true",
+        }),
+      )
     ).map((script) => ({
       id: script.id,
       name: script.name,
@@ -1167,6 +1176,7 @@ export async function handleScripts(
       createdAt: script.createdAt,
       updatedAt: script.updatedAt,
       kind: scriptKind(script.signatureJson),
+      ...(script.managedBy ? { managedBy: script.managedBy } : {}),
     }));
     listScriptsRoute.respond(res, 200, { scripts });
     return true;
@@ -1196,7 +1206,7 @@ export async function handleScripts(
     // `source` is author-supplied TS (same trust surface as script_runs.source,
     // already served raw by GET /api/script-runs/{id}) — no env/secret material.
     const detail = {
-      ...script,
+      ...(await oneWithManagedBy("script", script)),
       signature: JSON.parse(script.signatureJson) as ScriptSignature,
       argsJsonSchema: script.argsJsonSchema
         ? (JSON.parse(script.argsJsonSchema) as Record<string, unknown>)
@@ -1308,6 +1318,11 @@ export async function handleScripts(
     const runAsAgentId = parsed.body.agentId ?? script.scopeId ?? script.createdByAgentId;
     if (!runAsAgentId) {
       jsonError(res, "agentId is required: this script has no owning agent to run as", 400);
+      return true;
+    }
+    // Runs record this ID: it can never name an extension (extensionActorId).
+    if (claimsExtensionActor(runAsAgentId)) {
+      jsonError(res, "agentId cannot name an extension", 400);
       return true;
     }
     const writer = await scriptApiWriter(req);
