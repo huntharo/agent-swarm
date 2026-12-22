@@ -154,7 +154,7 @@ export function useSession(rootTaskId: string | undefined, options?: { poll?: Se
   // The detail carries the viewer's access and read state, so it is cached
   // per dashboard user: after a switch of user, the pane shows that user's
   // access and read state, never the cached one of the previous user.
-  // Read-on-open keys its once-per-open mark by user too.
+  // Read-on-leave keys its visit by user too.
   const { userId } = useCurrentUser();
   const poll = options?.poll ?? "pane";
   return useQuery({
