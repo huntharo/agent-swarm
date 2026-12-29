@@ -7,7 +7,7 @@ import { SessionPresenceProvider } from "@/components/sessions/session-presence"
 import { useLocalToggle } from "@/hooks/use-local-toggle";
 import type { PaneIndex } from "@/lib/sessions-v2";
 import { SessionHeader, SessionHeaderSkeleton } from "./session-header";
-import { useMarkReadOnOpen } from "./use-mark-read-on-open";
+import { useMarkReadOnLeave } from "./use-mark-read-on-leave";
 import { PaneKeysActiveContext } from "./use-pane-keys";
 
 /**
@@ -42,7 +42,7 @@ export const SessionPane = memo(function SessionPane({
 }) {
   // The conversation below polls this session: the header reads the same cache with no timer.
   const { data: detail, isLoading, error } = useSession(rootTaskId, { poll: "off" });
-  useMarkReadOnOpen(detail, active);
+  useMarkReadOnLeave(detail, active);
   const handleRenamingChange = useCallback(
     (on: boolean) => onRenamingChange(rootTaskId, pane, on),
     [onRenamingChange, rootTaskId, pane],

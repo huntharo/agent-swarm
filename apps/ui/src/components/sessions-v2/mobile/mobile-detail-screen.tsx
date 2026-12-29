@@ -52,7 +52,7 @@ import { PeoplePill } from "../pane/people-pill";
 import { useSessionItem } from "../pane/session-header";
 import { TriageNote, useSessionMeta } from "../pane/session-meta-line";
 import { TITLE_MAX, useSaveTitle } from "../pane/session-title";
-import { useMarkReadOnOpen } from "../pane/use-mark-read-on-open";
+import { useMarkReadOnLeave } from "../pane/use-mark-read-on-leave";
 import { SnoozeDateDialog } from "../sidebar/snooze-picker";
 import { useSessionTriageActions } from "../use-session-triage-actions";
 import {
@@ -78,7 +78,7 @@ export function MobileDetailScreen({
 }) {
   // The conversation polls this session: the top bar reads the same cache with no timer.
   const { data: detail, isLoading, error } = useSession(rootTaskId, { poll: "off" });
-  useMarkReadOnOpen(detail);
+  useMarkReadOnLeave(detail);
   const [showHandoffs, setShowHandoffs] = useLocalToggle("sessions:show-internal-handoffs", false);
   const noAccess = sessionErrorStatus(error) === 403;
   return (
